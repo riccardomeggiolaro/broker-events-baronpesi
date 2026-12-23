@@ -45,6 +45,47 @@
   </section>
 </div>
 
+<section class="card">
+  <div class="card-head"><h2>Backup della CA</h2>
+    <span class="pill {{ 'ok' if backup.at and not backup.changed else 'bad' }}">{% if not backup.at %}mai scaricato{% elif backup.changed %}da aggiornare{% else %}aggiornato{% endif %}</span></div>
+  <p class="muted small">{% if backup.at %}Ultimo backup: {{ backup.at|dt }}{% if backup.changed %}, poi {{ backup.changed }} certificati rilasciati o revocati{% endif %}.{% else %}Se si perde il volume <code>/data</code>, senza backup tutti gli in-out devono registrarsi di nuovo.{% endif %}
+    Contiene la chiave della CA, quella SSH e i certificati degli in-out, cifrati con la password che scegli. Senza quella password il file non si apre.
+    Storico e allegati non sono compresi.</p>
+  <div class="grid-2">
+    <form method="post" action="/broker/ca/backup" class="form">
+      <h3>Scarica</h3>
+      <label>Password del pannello<input type="password" name="admin_password" autocomplete="current-password" required></label>
+      <label>Password del backup (almeno {{ min_password }} caratteri)<input type="password" name="password" minlength="{{ min_password }}" autocomplete="new-password" required></label>
+      <label>Ripeti la password del backup<input type="password" name="password2" minlength="{{ min_password }}" autocomplete="new-password" required></label>
+      <button class="btn primary">Scarica backup</button>
+    </form>
+    <form method="post" action="/broker/ca/restore" enctype="multipart/form-data" class="form" data-confirm="Ripristinare la CA dal backup? Il broker si riavvia. Gli in-out registrati con la CA attuale, se è diversa da quella del backup, vengono scollegati.">
+      <h3>Ripristina</h3>
+      <label>File del backup<input type="file" name="file" accept=".json" required></label>
+      <label>Password del backup<input type="password" name="password" autocomplete="off" required></label>
+      <label>Password del pannello<input type="password" name="admin_password" autocomplete="current-password" required></label>
+      <button class="btn warn">Ripristina backup</button>
+    </form>
+  </div>
+</section>
+
+<details class="card">
+  <summary>Emergenza: ricrea la CA</summary>
+  <p>Da usare <strong>solo se la chiave della CA è stata rubata</strong>. Se la CA è cambiata per errore, ripristina un backup.</p>
+  <ul>
+    <li><strong>Tutti gli in-out vengono scollegati</strong> (ora online: {{ status.devices_online }} su {{ status.devices }}). Le pesate restano nella loro coda.</li>
+    {% if host_is_ip %}<li><code>BROKER_HOST</code> è un indirizzo IP: nessun in-out può ricollegarsi da solo. Su ognuno va eliminata e reimpostata la configurazione del broker.</li>
+    {% else %}<li>Si ricollegano da soli quelli aggiornati, configurati con il dominio e solo se <code>https://{{ broker_host }}/ca.crt</code> si apre senza avvisi. Sugli altri va eliminata e reimpostata la configurazione del broker.</li>{% endif %}
+    <li>Cambiano anche la chiave SSH e quella delle sessioni: dovrai rifare il login.</li>
+    <li>I backup della CA scaricati finora non vanno più usati: scaricane subito uno nuovo.</li>
+  </ul>
+  <form method="post" action="/broker/ca/regenerate" class="form" data-confirm="Ultima conferma: ricreare la CA e scollegare tutti gli in-out?">
+    <label>Password del pannello<input type="password" name="admin_password" autocomplete="current-password" required></label>
+    <label>Scrivi {{ confirm_word }} per confermare<input type="text" name="confirm" autocomplete="off" required></label>
+    <button class="btn danger">Ricrea la CA</button>
+  </form>
+</details>
+
 {% if ssh_enabled %}
 <section class="card">
   <div class="card-head"><h2>Chiave SSH del terminale</h2><a class="btn small" href="/broker/ssh-key.pub">Scarica la chiave pubblica</a></div>

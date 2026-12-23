@@ -27,6 +27,7 @@ Regole:
 """
 import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from cryptography import x509
@@ -47,7 +48,14 @@ RENEWED = "rinnovato"
 # Motivo di revoca dei certificati sostituiti su richiesta del pannello (blocca la vecchia chiave)
 REPLACED = "sostituito"
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(_app):
+    # uvicorn legge il certificato del server solo all'avvio
+    store.exit_when_replaced(pki.SERVER_CRT)
+    yield
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 _rate: dict[str, list[float]] = {}
 _rate_lock = threading.Lock()
 # Una richiesta alla volta: evita due certificati per lo stesso dispositivo in parallelo

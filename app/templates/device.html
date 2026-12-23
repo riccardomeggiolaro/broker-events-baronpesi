@@ -110,7 +110,7 @@
         <td class="nowrap">{{ c.issued_at|dt(false) }}</td>
         <td class="nowrap">{{ c.not_after|dt(false) }}</td>
         <td>{% if c.revoked_at %}<span class="badge closed">revocato</span> <span class="muted small">{{ c.revoked_at|dt(false) }} · {{ c.revoke_reason }}</span>
-            {% else %}<span class="badge on">valido</span>{% endif %}</td>
+            {% else %}<span class="badge {{ 'closed' if c.old_ca else 'on' }}">{{ 'CA precedente' if c.old_ca else 'valido' }}</span>{% endif %}</td>
         <td class="actions">
           {% if not c.revoked_at %}
             <form method="post" action="/devices/{{ device.id }}/certificates/{{ c.serial }}/revoke" data-confirm="Revocare questo certificato? Il dispositivo non potrà più collegarsi con esso."><button class="btn small danger">Revoca</button></form>
