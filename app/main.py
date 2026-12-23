@@ -71,7 +71,7 @@ def watch_changes(stop: threading.Event, interval: float = 1.0) -> None:
         if not hub.clients:
             continue  # nessuna pagina aperta: niente query al database
         try:
-            row = (*db.q1(FINGERPRINT_SQL).values(), *store.certs_count())
+            row = (*db.q1(FINGERPRINT_SQL).values(), *store.certs_count(), len(recovery.ready()))
         except Exception as e:  # database non raggiungibile: si riprova al giro dopo
             print(f"[watch] {e}", flush=True)
             continue
@@ -288,9 +288,11 @@ def _devices_with_state() -> list[dict]:
     cert_until = {}
     for c in store.certs("revoked_at IS NULL"):
         cert_until.setdefault(c["device_id"], c["not_after"])  # il più recente
+    ready = recovery.ready()
     out = []
     for r in rows:
         d = dict(r)
+        d["recovery_at"] = ready.get(d["id"])
         d["cert_until"] = cert_until.get(d["id"])
         d["online"] = d["id"] in online
         d["online_since"] = online.get(d["id"], {}).get("since")
@@ -370,7 +372,7 @@ def _get_device(device_id: str) -> dict:
 def devices_page(request: Request):
     return render(
         request, "devices.html", devices=_devices_with_state(),
-        enroll_enabled=config.ENROLL_ENABLED, enroll_port=config.ENROLL_PUBLIC_PORT,
+        recovery_enabled=recovery.enabled(), enroll_enabled=config.ENROLL_ENABLED, enroll_port=config.ENROLL_PUBLIC_PORT,
     )
 
 
@@ -389,7 +391,8 @@ def device_page(request: Request, device_id: str):
     )
     count = db.q1("SELECT COUNT(*) AS n FROM messages WHERE device_id=?", device_id)["n"]
     return render(
-        request, "device.html", device=device, online=online, certs=certs, events=events,
+        request, "device.html", device=device,
+        recovery_enabled=recovery.enabled(), recovery_at=recovery.ready().get(device_id), online=online, certs=certs, events=events,
         messages=messages, msg_count=count, remote_url=_remote_url(request, device_id),
         terminal_url=_terminal_url(request, device_id),
         info_url=_remote_url(request, device_id, "info"),
@@ -631,6 +634,12 @@ async def ws_live(ws: WebSocket):
 CONFIRM_WORD = "RICREA"
 
 
+def _not_ready() -> list[dict]:
+    """In-out registrati senza codice di recupero: con una CA nuova potrebbero non ricollegarsi da soli."""
+    ready = recovery.ready()
+    return [d for d in db.q(f"SELECT id, name FROM devices ORDER BY name {db.NOCASE}, id") if d["id"] not in ready]
+
+
 def _is_ip(host: str) -> bool:
     try:
         ipaddress.ip_address(host)
@@ -648,7 +657,7 @@ def broker_page(request: Request):
         status=_status(), log=broker.tail_log(300), revoked=revoked,
         backup=ca_admin.backup_status(), min_password=ca_admin.MIN_PASSWORD, confirm_word=CONFIRM_WORD,
         host_is_ip=_is_ip(config.BROKER_HOST), recovery_enabled=recovery.enabled(),
-        recovery_key_min=config.RECOVERY_KEY_MIN,
+        recovery_key_min=config.RECOVERY_KEY_MIN, not_ready=_not_ready(),
         ssh_enabled=config.SSH_ENABLED,
         ssh_fingerprint=ssh.fingerprint() if config.SSH_ENABLED else None,
         ssh_key_created=ssh.key_created_at() if config.SSH_ENABLED else None,
@@ -723,11 +732,15 @@ def restore_ca(request: Request, file: UploadFile = File(...), admin_password: s
 
 
 @app.post("/broker/ca/regenerate")
-def regenerate_ca(request: Request, admin_password: str = Form(""), confirm: str = Form("")):
+def regenerate_ca(request: Request, admin_password: str = Form(""), confirm: str = Form(""),
+                  accept: int = Form(0)):
     if error := _check_credentials(request, config.ADMIN_USERNAME, admin_password):
         return _ca_error(request, f"Password del pannello: {error}")
     if confirm.strip().upper() != CONFIRM_WORD:
         return _ca_error(request, f"Per confermare scrivi {CONFIRM_WORD}: non è cambiato nulla.")
+    if not accept and (missing := _not_ready()):
+        return _ca_error(request, f"{len(missing)} in-out non hanno il codice di recupero: per procedere lo stesso "
+                                  "spunta la casella di conferma. Non è cambiato nulla.")
     ca_admin.regenerate()
     return _ca_replaced(request, f"CA ricreata dall'amministratore ({_client_ip(request)}): tutti gli in-out scollegati",
                         "CA nuova creata: tutti gli in-out devono registrarsi di nuovo.")

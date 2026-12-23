@@ -16,7 +16,7 @@
 <section class="card">
   <div class="table-wrap">
   <table class="table">
-    <thead><tr><th>Dispositivo</th><th>Stato</th><th>Ultimo accesso</th><th class="num">Messaggi</th><th>Certificato fino al</th></tr></thead>
+    <thead><tr><th>Dispositivo</th><th>Stato</th><th>Ultimo accesso</th><th class="num">Messaggi</th><th>Certificato fino al</th><th>Recupero automatico</th></tr></thead>
     <tbody>
     {% for d in devices %}
       <tr class="clickable" data-href="/devices/{{ d.id }}">
@@ -25,9 +25,10 @@
         <td class="nowrap">{{ d.online_since|ago if d.online else d.last_seen_at|ago }}</td>
         <td class="num">{{ d.msg_count }}</td>
         <td class="nowrap">{% if d.cert_until %}{{ d.cert_until|dt(false) }}{% else %}<span class="badge closed">nessuno valido</span>{% endif %}</td>
+        <td>{% if d.recovery_at %}<span class="badge on">pronto</span>{% else %}<span class="badge off">{{ 'non pronto' if recovery_enabled else 'non attivo' }}</span>{% endif %}</td>
       </tr>
     {% else %}
-      <tr><td colspan="5" class="empty">Nessun dispositivo registrato: compariranno qui appena un in-out si collega.</td></tr>
+      <tr><td colspan="6" class="empty">Nessun dispositivo registrato: compariranno qui appena un in-out si collega.</td></tr>
     {% endfor %}
     </tbody>
   </table>

@@ -170,7 +170,8 @@ Questo vale con un dominio. **Con un indirizzo IP** serve `RECOVERY_KEY` nel `.e
 
 `RECOVERY_KEY` va impostata **prima** che la CA cambi, deve restare la stessa e non sta in `/data` né nel database: tienine una copia
 fuori dal server. Chi la ruba può fingersi il broker. Se la cambi mentre gli in-out sono collegati, ricevono il segreto nuovo entro
-un'ora. La pagina *Broker* mostra se il recupero è attivo.
+un'ora. La pagina *Broker* mostra se il recupero è attivo e quanti in-out sono **pronti**, cioè hanno già ricevuto il segreto; la
+pagina *Dispositivi* mostra quali. *Ricrea la CA* chiede una conferma in più se ne manca qualcuno.
 
 Senza `RECOVERY_KEY` serve `docker-compose.yml` con Caddy e un **nome di dominio** come `BROKER_HOST`. Con un indirizzo IP o in rete
 locale senza HTTPS sulla 443 il recupero non è possibile: su ogni in-out va eliminata e reimpostata la configurazione del

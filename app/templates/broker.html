@@ -45,6 +45,7 @@
     <p class="small"><span class="pill {{ 'ok' if recovery_enabled else 'bad' }}">{{ 'attivo' if recovery_enabled else 'non attivo' }}</span>
       {% if recovery_enabled %}Se cambia la CA, gli in-out aggiornati si ricollegano da soli. Conserva <code>RECOVERY_KEY</code>: deve restare la stessa.
       {% else %}Imposta <code>RECOVERY_KEY</code> (almeno {{ recovery_key_min }} caratteri casuali) nelle variabili del container e ricrealo.{% endif %}</p>
+    {% if recovery_enabled %}<p class="small" data-live="recovery">In-out pronti: <strong>{{ status.devices - not_ready|length }} su {{ status.devices }}</strong>{% if not_ready %} · <a href="/devices">vedi quali mancano</a>{% endif %}</p>{% endif %}
     <p class="muted small">Il certificato del server viene rigenerato automaticamente all'avvio se cambia <code>BROKER_HOST</code> o se sta per scadere. La chiave della CA è in <code>/data/pki</code>: fanne un backup.</p>
   </section>
 </div>
@@ -78,15 +79,20 @@
   <p>Da usare <strong>solo se la chiave della CA è stata rubata</strong>. Se la CA è cambiata per errore, ripristina un backup.</p>
   <ul>
     <li><strong>Tutti gli in-out vengono scollegati</strong> (ora online: {{ status.devices_online }} su {{ status.devices }}). Le pesate restano nella loro coda.</li>
-    {% if recovery_enabled %}<li>Si ricollegano da soli gli in-out aggiornati che si sono già collegati con <code>RECOVERY_KEY</code> attiva. Sugli altri va eliminata e reimpostata la configurazione del broker. Se è stata rubata anche <code>RECOVERY_KEY</code>, cambiala: in quel caso vanno reimpostati tutti.</li>
+    {% if recovery_enabled %}<li>Si ricollegano da soli gli in-out <strong>pronti</strong> (hanno già ricevuto il codice di recupero). Sugli altri va eliminata e reimpostata la configurazione del broker. Se è stata rubata anche <code>RECOVERY_KEY</code>, cambiala: in quel caso vanno reimpostati tutti.</li>
     {% elif host_is_ip %}<li><code>BROKER_HOST</code> è un indirizzo IP: nessun in-out può ricollegarsi da solo. Su ognuno va eliminata e reimpostata la configurazione del broker.</li>
     {% else %}<li>Si ricollegano da soli quelli aggiornati, configurati con il dominio e solo se <code>https://{{ broker_host }}/ca.crt</code> si apre senza avvisi. Sugli altri va eliminata e reimpostata la configurazione del broker.</li>{% endif %}
     <li>Cambiano anche la chiave SSH e quella delle sessioni: dovrai rifare il login.</li>
     <li>I backup della CA scaricati finora non vanno più usati: scaricane subito uno nuovo.</li>
   </ul>
+  {% if not_ready %}
+  <div class="flash warn" data-live="not-ready"><strong>{{ not_ready|length }} in-out non pronti</strong>: {% if host_is_ip %}dovrai eliminare e reimpostare la configurazione su ognuno.{% else %}si ricollegano da soli solo se il recupero tramite dominio funziona.{% endif %}
+    {% for d in not_ready[:20] %}<a href="/devices/{{ d.id }}">{{ d.name or d.id }}</a>{{ ', ' if not loop.last }}{% endfor %}{% if not_ready|length > 20 %} e altri {{ not_ready|length - 20 }}{% endif %}</div>
+  {% endif %}
   <form method="post" action="/broker/ca/regenerate" class="form" data-confirm="Ultima conferma: ricreare la CA e scollegare tutti gli in-out?">
     <label>Password del pannello<input type="password" name="admin_password" autocomplete="current-password" required></label>
     <label>Scrivi {{ confirm_word }} per confermare<input type="text" name="confirm" autocomplete="off" required></label>
+    {% if not_ready %}<label class="check"><input type="checkbox" name="accept" value="1" required> Procedi anche se {{ not_ready|length }} in-out non sono pronti</label>{% endif %}
     <button class="btn danger">Ricrea la CA</button>
   </form>
 </details>

@@ -2,7 +2,7 @@
 
 - `ca.*`, `server.*`, `monitor.*`: CA e certificati interni (vedi pki.py)
 - `ssh.key`: chiave del terminale SSH; `session.key`: firma dei cookie
-- `certs.sqlite3`: certificati rilasciati agli in-out e revoche
+- `certs.sqlite3`: certificati rilasciati agli in-out, revoche e codici di recupero consegnati
 
 Nel database esterno non c'è niente di tutto questo: per spostare il container va copiata
 anche questa cartella. Le versioni precedenti usavano le tabelle `secrets` e `certificates`:
@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS certificates (
     revoke_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_cert_device ON certificates(device_id);
+-- in-out che hanno ricevuto il codice di recupero; key_id = quale RECOVERY_KEY (vedi recovery.py)
+CREATE TABLE IF NOT EXISTS recovery (
+    device_id TEXT PRIMARY KEY,
+    key_id    TEXT NOT NULL,
+    at        TEXT NOT NULL
+);
 """
 COLUMNS = ("serial", "device_id", "pem", "not_before", "not_after", "issued_at", "revoked_at", "revoke_reason")
 
@@ -115,6 +121,15 @@ def certs(where: str = "1", *args) -> list[dict]:
 def certs_count() -> tuple[int, int]:
     """(rilasciati, revocati)"""
     return tuple(_conn().execute("SELECT COUNT(*), COUNT(revoked_at) FROM certificates").fetchone())
+
+
+def recovery_delivered(device_id: str, key_id: str) -> None:
+    _conn().execute("INSERT OR REPLACE INTO recovery(device_id, key_id, at) VALUES(?, ?, ?)", (device_id, key_id, db.now()))
+
+
+def recovery_devices(key_id: str) -> dict[str, str]:
+    """{dispositivo: ultima consegna} per chi ha il codice derivato dalla chiave `key_id`."""
+    return dict(tuple(r) for r in _conn().execute("SELECT device_id, at FROM recovery WHERE key_id=?", (key_id,)))
 
 
 def add_cert(**values) -> None:

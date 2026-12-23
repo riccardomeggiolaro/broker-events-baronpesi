@@ -144,6 +144,7 @@ def recovery_secret(body: SecretRequest, request: Request):
         signature = b""
     if not recovery.request_is_valid(body.client_id, signature):
         return _error(403, "denied", "Richiesta non firmata con la chiave del dispositivo")
+    recovery.delivered(body.client_id)
     return {"secret": recovery.device_secret(body.client_id)}
 
 
