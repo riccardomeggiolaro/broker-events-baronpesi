@@ -31,6 +31,11 @@ DB_SSL_CA = os.environ.get("DB_SSL_CA", "").strip()
 # Connessioni massime al database per ogni processo (pannello, registrazione)
 DB_POOL_SIZE = max(2, _int("DB_POOL_SIZE", 10))
 
+# Chiave di recupero: con questa il broker dimostra agli in-out di essere quello vero anche se la
+# CA è cambiata (app/recovery.py). Sta solo nel .env, così sopravvive alla perdita di /data.
+RECOVERY_KEY = os.environ.get("RECOVERY_KEY", "").strip()
+RECOVERY_KEY_MIN = 32
+
 # Chiave per firmare i cookie di sessione; vuota = generata e salvata in /data/pki
 SECRET_KEY = os.environ.get("SECRET_KEY", "")
 
