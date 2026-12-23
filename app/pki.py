@@ -66,13 +66,7 @@ def _load_ca():
     return key, load_cert(CA_CRT)
 
 
-def ensure_ca() -> bool:
-    """Crea la CA se manca. Ritorna True se è stata creata."""
-    if _pair_exists(CA_KEY, CA_CRT):
-        return False
-    if store.certs_count()[0]:
-        # Una CA nuova scollegherebbe tutti gli in-out: meglio fermarsi
-        raise RuntimeError(f"in {config.PKI_DIR} mancano ca.key o ca.crt: ripristina un backup")
+def create_ca() -> None:
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([
         x509.NameAttribute(NameOID.COMMON_NAME, "Baron Pesi MQTT CA"),
@@ -101,6 +95,16 @@ def ensure_ca() -> bool:
         .sign(key, hashes.SHA256())
     )
     _save_pair(CA_KEY, CA_CRT, key, cert)
+
+
+def ensure_ca() -> bool:
+    """Crea la CA se manca. Ritorna True se è stata creata."""
+    if _pair_exists(CA_KEY, CA_CRT):
+        return False
+    if store.certs_count()[0]:
+        # Una CA nuova scollegherebbe tutti gli in-out: meglio fermarsi
+        raise RuntimeError(f"in {config.PKI_DIR} mancano ca.key o ca.crt: ripristina un backup")
+    create_ca()
     return True
 
 
@@ -277,6 +281,18 @@ def cert_info(path: Path) -> dict:
     }
 
 
+def issued_by_current_ca(pem: str) -> bool:
+    return _issued_by_ca(x509.load_pem_x509_certificate(pem.encode()))
+
+
+def issue_internal() -> None:
+    """Certificati del server e del pannello, e CRL, con la CA attuale."""
+    if ensure_server_cert():
+        print(f"[pki] certificato server creato per {', '.join(server_names())}", flush=True)
+    ensure_monitor_cert()
+    write_crl()
+
+
 def bootstrap() -> None:
     if ensure_ca():
         print(f"[pki] CA creata in {config.PKI_DIR}", flush=True)
@@ -285,7 +301,4 @@ def bootstrap() -> None:
                     "il container, copia anche /data/pki dal vecchio e riavvia")
             db.add_event("admin", None, text)
             print(f"[pki] ATTENZIONE: {text}", flush=True)
-    if ensure_server_cert():
-        print(f"[pki] certificato server creato per {', '.join(server_names())}", flush=True)
-    ensure_monitor_cert()
-    write_crl()
+    issue_internal()

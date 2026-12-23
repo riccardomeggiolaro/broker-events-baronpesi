@@ -1,6 +1,7 @@
 """Pannello web del broker: dispositivi, certificati, canali, monitor live e storico."""
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
@@ -13,13 +14,13 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import broker, config, db, ingest, local, pki, settings, ssh, ssh_sessions, store
+from . import broker, ca_admin, config, db, ingest, local, pki, settings, ssh, ssh_sessions, store
 
 BASE = Path(__file__).parent
 DEVICE_ID_RE = config.DEVICE_ID_RE
@@ -235,22 +236,27 @@ def login_page(request: Request):
     return render(request, "login.html", configured=bool(config.ADMIN_PASSWORD))
 
 
-@app.post("/login")
-def login(request: Request, username: str = Form(...), password: str = Form(...)):
+def _check_credentials(request: Request, username: str, password: str) -> str | None:
+    """Controlla utente e password, al massimo 5 errori ogni 15 minuti. Ritorna l'errore da mostrare."""
     ip = _client_ip(request)
     now = time.time()
     attempts = [t for t in _failed.get(ip, []) if now - t < 900]
     if len(attempts) >= 5:
-        flash(request, "Troppi tentativi falliti: riprova tra qualche minuto.", "error")
-        return redirect("/login")
-    ok = settings.check_login(username, password)
-    if not ok:
+        return "Troppi tentativi falliti: riprova tra qualche minuto."
+    if not settings.check_login(username, password):
         attempts.append(now)
         _failed[ip] = attempts
         time.sleep(1)
-        flash(request, "Credenziali non valide.", "error")
-        return redirect("/login")
+        return "Credenziali non valide."
     _failed.pop(ip, None)
+    return None
+
+
+@app.post("/login")
+def login(request: Request, username: str = Form(...), password: str = Form(...)):
+    if error := _check_credentials(request, username, password):
+        flash(request, error, "error")
+        return redirect("/login")
     request.session.clear()
     request.session["user"] = username
     request.session["tag"] = settings.session_tag()
@@ -373,6 +379,8 @@ def device_page(request: Request, device_id: str):
     device = _get_device(device_id)
     online = presence.snapshot().get(device_id)
     certs = store.certs("device_id=?", device_id)
+    for c in certs:
+        c["old_ca"] = not pki.issued_by_current_ca(c["pem"])
     events = db.q("SELECT * FROM events WHERE device_id=? ORDER BY id DESC LIMIT 30", device_id)
     messages = db.q(
         """SELECT m.*, (SELECT COUNT(*) FROM attachments a WHERE a.message_id=m.id) AS n_files
@@ -620,6 +628,17 @@ async def ws_live(ws: WebSocket):
 # ----------------------------------------------------------------------
 # Broker: CA, certificato server, log
 # ----------------------------------------------------------------------
+CONFIRM_WORD = "RICREA"
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
 @app.get("/broker", response_class=HTMLResponse)
 def broker_page(request: Request):
     revoked = sorted(store.certs("revoked_at IS NOT NULL"), key=lambda c: c["revoked_at"], reverse=True)[:50]
@@ -627,6 +646,8 @@ def broker_page(request: Request):
         request, "broker.html",
         ca=pki.cert_info(pki.CA_CRT), server=pki.cert_info(pki.SERVER_CRT), server_names=pki.server_names(),
         status=_status(), log=broker.tail_log(300), revoked=revoked,
+        backup=ca_admin.backup_status(), min_password=ca_admin.MIN_PASSWORD, confirm_word=CONFIRM_WORD,
+        host_is_ip=_is_ip(config.BROKER_HOST),
         ssh_enabled=config.SSH_ENABLED,
         ssh_fingerprint=ssh.fingerprint() if config.SSH_ENABLED else None,
         ssh_key_created=ssh.key_created_at() if config.SSH_ENABLED else None,
@@ -651,6 +672,64 @@ def download_ssh_public_key():
 @app.get("/ca.crt")
 def download_ca():
     return FileResponse(pki.CA_CRT, media_type="application/x-x509-ca-cert", filename="ca.crt")
+
+
+def _ca_error(request: Request, text: str) -> RedirectResponse:
+    flash(request, text, "error")
+    return redirect("/broker")
+
+
+def _ca_replaced(request: Request, event: str, message: str) -> HTMLResponse:
+    try:
+        db.add_event("admin", None, event)
+    except db.Unavailable:
+        pass  # la sostituzione è già fatta: il riavvio serve comunque
+    print(f"[pki] {event}", flush=True)
+    response = render(request, "restarting.html", message=message)
+    flash(request, message)
+    ca_admin.restart()
+    return response
+
+
+@app.post("/broker/ca/backup")
+def backup_ca(request: Request, admin_password: str = Form(""), password: str = Form(""), password2: str = Form("")):
+    if error := _check_credentials(request, config.ADMIN_USERNAME, admin_password):
+        return _ca_error(request, f"Password del pannello: {error}")
+    if len(password) < ca_admin.MIN_PASSWORD or password != password2:
+        return _ca_error(request, f"La password del backup deve avere almeno {ca_admin.MIN_PASSWORD} caratteri "
+                                  "ed essere uguale nei due campi.")
+    data = ca_admin.create_backup(password)
+    db.add_event("admin", None, f"backup della CA scaricato da {_client_ip(request)}")
+    name = f"broker-ca-{datetime.now(LOCAL_TZ):%Y%m%d-%H%M}.json"
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
+@app.post("/broker/ca/restore")
+def restore_ca(request: Request, file: UploadFile = File(...), admin_password: str = Form(""), password: str = Form("")):
+    if error := _check_credentials(request, config.ADMIN_USERNAME, admin_password):
+        return _ca_error(request, f"Password del pannello: {error}")
+    raw = file.file.read(ca_admin.MAX_BYTES + 1)
+    if len(raw) > ca_admin.MAX_BYTES:
+        return _ca_error(request, "File troppo grande.")
+    try:
+        data = ca_admin.open_backup(raw, password)
+    except ca_admin.BackupError as e:
+        return _ca_error(request, f"{e} Non è cambiato nulla.")
+    ca_admin.restore(data)
+    return _ca_replaced(request, f"CA ripristinata da un backup ({_client_ip(request)})",
+                        "Backup ripristinato: gli in-out registrati con questa CA si ricollegano da soli.")
+
+
+@app.post("/broker/ca/regenerate")
+def regenerate_ca(request: Request, admin_password: str = Form(""), confirm: str = Form("")):
+    if error := _check_credentials(request, config.ADMIN_USERNAME, admin_password):
+        return _ca_error(request, f"Password del pannello: {error}")
+    if confirm.strip().upper() != CONFIRM_WORD:
+        return _ca_error(request, f"Per confermare scrivi {CONFIRM_WORD}: non è cambiato nulla.")
+    ca_admin.regenerate()
+    return _ca_replaced(request, f"CA ricreata dall'amministratore ({_client_ip(request)}): tutti gli in-out scollegati",
+                        "CA nuova creata: tutti gli in-out devono registrarsi di nuovo.")
 
 
 @app.post("/broker/reload")

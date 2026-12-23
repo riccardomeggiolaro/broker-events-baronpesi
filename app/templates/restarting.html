@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Riavvio{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>Riavvio del broker in corso</h2>
+  <p>{{ message }}</p>
+  <p class="muted">La pagina si apre da sola tra pochi secondi. <a href="/broker">Apri la pagina Broker</a></p>
+</section>
+{% endblock %}
+{% block scripts %}<script>
+setTimeout(function check() {
+  fetch('/healthz', {cache: 'no-store'}).then(r => r.json())
+    .then(s => { if (!s.broker || !s.ingest) throw 0; location.href = '/broker'; })
+    .catch(() => setTimeout(check, 1000));
+}, 5000);
+</script>{% endblock %}

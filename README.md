@@ -165,6 +165,30 @@ locale senza HTTPS sulla 443 il recupero non è possibile: su ogni in-out va eli
 broker. Lo stesso vale per gli in-out con una versione precedente. Chi controlla il DNS del dominio controlla anche la
 fiducia degli in-out: proteggi quell'accesso.
 
+### Backup della CA dal pannello
+
+Pagina **Broker → Backup della CA**. *Scarica* crea un file con CA, chiave SSH e certificati rilasciati, cifrato con una password
+scelta da te (scrypt e AES-256-GCM): senza quella password non si apre. Il pannello segnala quando ci sono certificati rilasciati
+o revocati dopo l'ultimo backup: scaricane uno nuovo dopo aver registrato nuovi in-out.
+
+*Ripristina* rimette la CA del backup e riavvia il broker. Gli in-out registrati con quella CA si ricollegano con il certificato
+che hanno già, anche con un indirizzo IP. Da sapere:
+
+- le revoche fatte dopo il backup restano valide se `/data/pki` c'è ancora;
+- i certificati di dispositivi che non sono nel database vengono revocati: l'in-out si registra di nuovo da solo;
+- un certificato rilasciato dopo il backup e non più in `/data/pki` continua a funzionare, ma non compare nel pannello e non si
+  può revocare: usa *Nuovo certificato all'in-out* su quei dispositivi;
+- storico, impostazioni e allegati non sono compresi.
+
+### Emergenza: ricreare la CA
+
+Pagina **Broker → Emergenza: ricrea la CA**, solo se la chiave della CA è stata rubata. Servono la password del pannello e una
+parola di conferma. Tutti gli in-out vengono scollegati e devono [passare alla CA nuova](#se-cambia-la-ca-del-broker); ognuno può
+registrarsi solo con la chiave che il broker conosce già. Cambiano anche la chiave SSH e quella delle sessioni del pannello.
+
+Prima di ogni ripristino o sostituzione la cartella attuale viene conservata in `/data/pki.old-<data>`: contiene chiavi private,
+eliminala quando non serve più. Se l'operazione si interrompe a metà, al riavvio si torna alla CA precedente.
+
 ### Nuovo certificato dal pannello
 
 Per un in-out registrato in automatico, nella pagina del dispositivo il pulsante **Nuovo certificato all'in-out**:
@@ -328,6 +352,7 @@ app/
   ssh_sessions.py  registrazioni delle sessioni del terminale
   static/xterm/  xterm.js 5.5.0 e addon-fit 0.10.0 (licenza MIT) per la pagina del terminale
   db.py        database esterno MySQL/MariaDB: schema e connessioni
+  ca_admin.py  backup, ripristino e sostituzione di emergenza della CA
   store.py     chiavi, certificati rilasciati e revoche in file (/data/pki)
   settings.py  impostazioni modificabili dal pannello
   local.py     stato temporaneo del container (SQLite)

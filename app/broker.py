@@ -131,6 +131,16 @@ def reload() -> bool:
         return False
 
 
+def terminate() -> None:
+    """Ferma Mosquitto, che supervisord riavvia: scollega tutti e rilegge i certificati."""
+    pid = _mosquitto_pid()
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
 def kick(device_id: str, timeout: float = 5) -> bool:
     """Disconnette un client collegandosi con il suo stesso client ID.
 

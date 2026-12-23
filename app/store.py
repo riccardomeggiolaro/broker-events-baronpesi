@@ -11,8 +11,11 @@ anche questa cartella. Le versioni precedenti usavano le tabelle `secrets` e `ce
 import os
 import re
 import secrets as _secrets
+import shutil
+import signal
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +27,8 @@ from . import config, db
 CERTS_DB = config.PKI_DIR / "certs.sqlite3"
 SESSION_KEY = config.PKI_DIR / "session.key"
 SSH_KEY = config.PKI_DIR / "ssh.key"
+# Copia di PKI_DIR durante la sostituzione della CA: se c'è all'avvio, la sostituzione è rimasta a metà
+ROLLBACK = config.DATA_DIR / "pki.rollback"
 
 # serial in esadecimale; pem = certificato emesso (la chiave privata resta sull'in-out)
 SCHEMA = """
@@ -39,7 +44,7 @@ CREATE TABLE IF NOT EXISTS certificates (
 );
 CREATE INDEX IF NOT EXISTS ix_cert_device ON certificates(device_id);
 """
-_COLUMNS = ("serial", "device_id", "pem", "not_before", "not_after", "issued_at", "revoked_at", "revoke_reason")
+COLUMNS = ("serial", "device_id", "pem", "not_before", "not_after", "issued_at", "revoked_at", "revoke_reason")
 
 _local = threading.local()
 
@@ -114,8 +119,8 @@ def certs_count() -> tuple[int, int]:
 
 def add_cert(**values) -> None:
     _conn().execute(
-        f"INSERT OR IGNORE INTO certificates({', '.join(_COLUMNS)}) VALUES({', '.join('?' * len(_COLUMNS))})",
-        [values.get(k) for k in _COLUMNS],
+        f"INSERT OR IGNORE INTO certificates({', '.join(COLUMNS)}) VALUES({', '.join('?' * len(COLUMNS))})",
+        [values.get(k) for k in COLUMNS],
     )
 
 
@@ -127,13 +132,95 @@ def revoke_cert(serial: str, reason: str) -> None:
 
 
 # ----------------------------------------------------------------------
+# Sostituzione della CA (backup ripristinato o CA nuova)
+# ----------------------------------------------------------------------
+def _old_dir() -> Path:
+    return config.PKI_DIR.with_name(f"pki.old-{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}")
+
+
+def _snapshot() -> None:
+    part = ROLLBACK.with_name(ROLLBACK.name + ".part")
+    shutil.rmtree(part, ignore_errors=True)
+    part.mkdir(mode=0o700)
+    for f in config.PKI_DIR.iterdir():
+        if f.is_file() and f != CERTS_DB and not f.name.endswith((".tmp", "-journal")):
+            shutil.copy2(f, part / f.name)
+    # Non si copia come file: aprirlo e chiuderlo toglierebbe il blocco della transazione in corso
+    src, dst = sqlite3.connect(CERTS_DB), sqlite3.connect(part / CERTS_DB.name)
+    src.backup(dst)
+    src.close()
+    dst.close()
+    (part / CERTS_DB.name).chmod(0o600)
+    os.sync()
+    part.rename(ROLLBACK)
+
+
+def _undo(certs_too: bool = False) -> None:
+    """Rimette i file com'erano. `certs_too` solo all'avvio: altrimenti ci pensa la transazione."""
+    if not ROLLBACK.exists():
+        return
+    if certs_too:
+        CERTS_DB.with_name(CERTS_DB.name + "-journal").unlink(missing_ok=True)
+    for f in ROLLBACK.iterdir():
+        if f.name != CERTS_DB.name or certs_too:
+            tmp = config.PKI_DIR / f"{f.name}.undo.tmp"
+            shutil.copy2(f, tmp)
+            tmp.replace(config.PKI_DIR / f.name)
+    os.sync()
+    shutil.rmtree(ROLLBACK)
+
+
+@contextmanager
+def replacing():
+    """Cambia i file di PKI_DIR tutti insieme o per niente, anche se salta la corrente. La
+    transazione blocca intanto le registrazioni. La cartella precedente resta in pki.old-<data>."""
+    try:
+        with tx():
+            _snapshot()
+            try:
+                yield
+            except BaseException:
+                _undo()
+                raise
+    except BaseException:
+        _undo()  # conferma della transazione non riuscita
+        raise
+    ROLLBACK.rename(_old_dir())
+
+
+def exit_process(delay: float = 0) -> None:
+    """Chiude questo processo: supervisord lo riavvia."""
+    time.sleep(delay)
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(8)
+    os._exit(0)  # una connessione rimasta aperta (es. accesso remoto) blocca la chiusura
+
+
+def exit_when_replaced(path: Path, interval: float = 1) -> None:
+    """Riavvia questo processo quando `path` cambia: legge i certificati solo all'avvio."""
+    current = path.read_bytes()
+
+    def watch():
+        while True:
+            time.sleep(interval)
+            try:
+                if path.read_bytes() != current:
+                    break
+            except OSError:
+                pass
+        exit_process()
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+# ----------------------------------------------------------------------
 # Avvio
 # ----------------------------------------------------------------------
 def _set_aside_old_pki() -> None:
     """CA di un'installazione precedente al database esterno (ha ca.key ma non certs.sqlite3):
     non se ne conoscono le revoche, quindi si conserva con un altro nome e non si usa."""
     if (config.PKI_DIR / "ca.key").exists() and not CERTS_DB.exists():
-        old = config.PKI_DIR.with_name(f"pki.old-{datetime.now(timezone.utc):%Y%m%d%H%M%S}")
+        old = _old_dir()
         config.PKI_DIR.rename(old)
         print(f"[pki] CA precedente conservata in {old}: non è più usata", flush=True)
 
@@ -177,7 +264,7 @@ def _import_from_db() -> None:
     # Si elimina dal database solo dopo aver riletto tutto dai file
     saved = {c["serial"]: c for c in certs()}
     if any((config.PKI_DIR / Path(n).name).read_text() != v for n, v in values.items()) or \
-            any({k: r[k] for k in _COLUMNS} != saved.get(r["serial"]) for r in issued):
+            any({k: r[k] for k in COLUMNS} != saved.get(r["serial"]) for r in issued):
         raise RuntimeError("copia di chiavi e certificati dal database non riuscita: il database non è stato modificato")
     for table in ("certificates", "secrets"):
         if table in tables:
@@ -189,6 +276,9 @@ def _import_from_db() -> None:
 
 
 def bootstrap() -> None:
+    if ROLLBACK.exists():
+        print("[pki] sostituzione della CA interrotta a metà: si torna a quella precedente", flush=True)
+        _undo(certs_too=True)
     _set_aside_old_pki()
     config.PKI_DIR.mkdir(parents=True, exist_ok=True)
     config.PKI_DIR.chmod(0o700)
