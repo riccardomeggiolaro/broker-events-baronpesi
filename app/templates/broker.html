@@ -41,7 +41,7 @@
       <dt>Nomi (SAN)</dt><dd class="mono">{{ server_names|join(', ') }}</dd>
       <dt>Valido fino al</dt><dd>{{ server.not_after|dt(false) }}</dd>
     </dl>
-    <p class="muted small">Il certificato del server viene rigenerato automaticamente all'avvio se cambia <code>BROKER_HOST</code> o se sta per scadere. La chiave della CA resta nel volume dati: fanne un backup.</p>
+    <p class="muted small">Il certificato del server viene rigenerato automaticamente all'avvio se cambia <code>BROKER_HOST</code> o se sta per scadere. La chiave della CA è nel database: fanne un backup.</p>
   </section>
 </div>
 

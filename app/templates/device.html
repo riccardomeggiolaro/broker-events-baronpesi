@@ -74,7 +74,7 @@
 {% if ssh_sessions %}
 <section class="card" data-live="ssh-sessions">
   <h2>Sessioni del terminale</h2>
-  <p class="muted small">Tutto quello che è comparso nel terminale, comandi compresi. Si rivedono con <code>less -R</code>; restano {{ retention_days }} giorni.</p>
+  <p class="muted small">Tutto quello che è comparso nel terminale, comandi compresi. Si rivedono con <code>less -R</code>; restano {{ retention_text() }}.</p>
   <div class="table-wrap">
   <table class="table compact">
     <thead><tr><th>Sessione</th><th class="num">Dimensione</th><th></th></tr></thead>

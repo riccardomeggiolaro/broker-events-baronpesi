@@ -41,12 +41,13 @@ BROKER_HOST = os.environ.get("BROKER_HOST", "localhost").strip()
 BROKER_PUBLIC_PORT = _int("BROKER_PUBLIC_PORT", 8883)
 BROKER_INTERNAL_PORT = 8883
 
+# Valori iniziali: al primo avvio passano nel database (app/settings.py), poi vale quello
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
-
 RETENTION_DAYS = _int("RETENTION_DAYS", 90)
-MAX_MESSAGE_MB = _int("MAX_MESSAGE_MB", 64)
 CLIENT_CERT_DAYS = _int("CLIENT_CERT_DAYS", 365)
+
+MAX_MESSAGE_MB = _int("MAX_MESSAGE_MB", 64)
 
 # Registrazione automatica degli in-out (servizio HTTPS separato dal pannello).
 # Un in-out senza certificato si presenta con una richiesta CSR e riceve subito

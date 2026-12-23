@@ -20,7 +20,7 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
-from . import config, db, pki
+from . import config, db, pki, settings
 
 KIND_EXT = {"image": ".png", "pdf": ".pdf", "csv": ".csv"}
 SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -244,10 +244,15 @@ def remove_attachments(msg_id: int) -> None:
             shutil.rmtree(d, ignore_errors=True)
 
 
-def purge_old(days: int = config.RETENTION_DAYS) -> int:
+def cutoff_for(days: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+
+
+def purge_old() -> int:
+    days = settings.retention_days(fresh=True)
     if days <= 0:
         return 0
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    cutoff = cutoff_for(days)
     rows = db.q("SELECT id FROM messages WHERE received_at < ?", cutoff)
     for r in rows:
         remove_attachments(r["id"])
@@ -264,12 +269,17 @@ def purge_old(days: int = config.RETENTION_DAYS) -> int:
     return len(rows)
 
 
+# Impostato quando cambia la conservazione: la pulizia parte subito
+purge_now = threading.Event()
+
+
 def purge_loop(stop: threading.Event) -> None:
     while not stop.is_set():
+        purge_now.clear()
         try:
             n = purge_old()
             if n:
-                print(f"[purge] eliminati {n} messaggi più vecchi di {config.RETENTION_DAYS} giorni", flush=True)
+                print(f"[purge] eliminati {n} messaggi scaduti", flush=True)
         except Exception as e:
             print(f"[purge] errore: {e}", flush=True)
-        stop.wait(6 * 3600)
+        purge_now.wait(6 * 3600)

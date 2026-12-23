@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Impostazioni{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Impostazioni</h1></div>
+
+{% if pending %}
+<section class="card">
+  <h2>Conferma la nuova conservazione</h2>
+  <p>Con {{ retention }} giorni verranno eliminati subito e <strong>definitivamente {{ pending }} messaggi</strong>,
+    con foto, PDF e CSV, e gli eventi più vecchi.</p>
+  <form method="post" action="/settings/data" class="inline-form">
+    <input type="hidden" name="retention" value="{{ retention }}">
+    <input type="hidden" name="cert_days" value="{{ cert_days }}">
+    <input type="hidden" name="confirm" value="1">
+    <button class="btn danger">Elimina e salva</button>
+    <a class="btn" href="/settings">Annulla</a>
+  </form>
+</section>
+{% else %}
+<div class="grid-2">
+  <section class="card">
+    <h2>Dati e certificati</h2>
+    <form method="post" action="/settings/data" class="form">
+      <label>Conservazione dello storico (giorni)
+        <input type="number" name="retention" min="0" max="{{ s.RETENTION_MAX }}" value="{{ retention }}" required>
+        <span class="hint">Messaggi, allegati ed eventi più vecchi vengono eliminati. 0 = per sempre.</span></label>
+      <label>Durata dei certificati degli in-out (giorni)
+        <input type="number" name="cert_days" min="{{ s.CERT_DAYS_MIN }}" max="{{ s.CERT_DAYS_MAX }}" value="{{ cert_days }}" required>
+        <span class="hint">Vale per i certificati nuovi e rinnovati: quelli già rilasciati mantengono la loro scadenza.</span></label>
+      <button class="btn primary">Salva</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Accesso al pannello</h2>
+    <form method="post" action="/settings/access" class="form">
+      <label>Utente<input name="username" value="{{ s.admin_username() }}" maxlength="64" autocomplete="username" required></label>
+      <label>Password attuale<input type="password" name="current" autocomplete="current-password" required></label>
+      <label>Nuova password<input type="password" name="password" minlength="{{ s.PASSWORD_MIN }}" autocomplete="new-password">
+        <span class="hint">Almeno {{ s.PASSWORD_MIN }} caratteri. Vuota = resta quella attuale.</span></label>
+      <label>Ripeti la nuova password<input type="password" name="repeat" autocomplete="new-password"></label>
+      <button class="btn primary">Cambia accesso</button>
+    </form>
+    <p class="muted small">Dopo la modifica gli altri browser collegati devono accedere di nuovo.</p>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

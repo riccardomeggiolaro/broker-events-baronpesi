@@ -15,7 +15,7 @@
   <div class="stat"><div class="label">Dispositivi online</div><div class="value">{{ status.devices_online }}<span class="of">/ {{ status.devices }}</span></div></div>
   <div class="stat"><div class="label">Messaggi ultime 24 h</div><div class="value">{{ status.messages_24h }}</div></div>
   <div class="stat"><div class="label">Messaggi in archivio</div><div class="value">{{ status.messages_total }}</div></div>
-  <div class="stat"><div class="label">Spazio usato</div><div class="value">{{ status.storage|size }}</div><div class="hint">conservazione {{ retention_days }} giorni</div></div>
+  <div class="stat"><div class="label">Spazio usato</div><div class="value">{{ status.storage|size }}</div><div class="hint">conservazione {{ retention_text() }}</div></div>
 </div>
 
 {% if status.unknown_online %}

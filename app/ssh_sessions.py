@@ -5,14 +5,14 @@ Ogni sessione aperta dal pannello viene salvata in
 (chi, quando, utente sull'in-out) e poi tutto quello che è comparso nel terminale, comandi
 digitati compresi (la shell li ripete a schermo), così com'è (sequenze di colore incluse:
 si rivede con `cat` o `less -R`). Si ferma a SSH_RECORD_MAX_MB per sessione e le
-registrazioni più vecchie di RETENTION_DAYS giorni vengono eliminate.
+registrazioni più vecchie dei giorni di conservazione (pagina Impostazioni) vengono eliminate.
 """
 import re
 import time
 from datetime import datetime
 from pathlib import Path
 
-from . import config
+from . import config, settings
 
 RE_NAME = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{8}\.log$")
 
@@ -22,9 +22,10 @@ def device_dir(device_id: str) -> Path:
 
 
 def cleanup(device_id: str) -> None:
-    if config.RETENTION_DAYS <= 0:
+    days = settings.retention_days()
+    if days <= 0:
         return
-    limit = time.time() - config.RETENTION_DAYS * 86400
+    limit = time.time() - days * 86400
     for f in device_dir(device_id).glob("*.log"):
         try:
             if f.stat().st_mtime < limit:

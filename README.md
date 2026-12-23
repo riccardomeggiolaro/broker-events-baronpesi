@@ -6,7 +6,7 @@ Broker MQTT (Mosquitto) per ricevere le pesate dagli **in-out**, con un pannello
 - **certificati**: CA interna, certificato del server, un certificato client per ogni in-out (la chiave privata resta sull'in-out), rinnovo, sostituzione su richiesta e revoca;
 - **canali**: ogni dispositivo può pubblicare solo sul proprio topic; il canale si può chiudere e riaprire senza toccare l'in-out;
 - **monitor live**: messaggi e connessioni in tempo reale; tutte le pagine del pannello si aggiornano da sole (nuovi dispositivi, stato online, certificati, eventi, messaggi) senza ricaricare;
-- **storico**: ogni pesata viene archiviata con foto, PDF e CSV, consultabile e filtrabile; pulizia automatica dopo `RETENTION_DAYS` giorni;
+- **storico**: ogni pesata viene archiviata con foto, PDF e CSV, consultabile e filtrabile; pulizia automatica dopo i giorni scelti nelle [Impostazioni](#impostazioni-dal-pannello);
 - **stato**: dispositivi online/offline, eventi di connessione, tentativi rifiutati, log di Mosquitto;
 - **accesso remoto**: dal pannello si apre l'interfaccia dell'in-out (pagine, API REST e websocket) attraverso la connessione MQTT, senza aprire porte verso l'impianto;
 - **terminale SSH**: per ogni in-out un terminale nel browser, sempre attraverso la connessione MQTT, con accesso a chiave senza password.
@@ -134,7 +134,7 @@ Al salvataggio l'in-out:
 
 1. scarica la CA del broker da `https://BROKER_HOST:8884/ca.crt` e la salva (**fiducia al primo contatto**): da quel momento verifica sempre quella;
 2. genera la sua chiave privata (EC P-256, non lascia mai l'in-out) e invia una richiesta CSR con il suo client ID;
-3. riceve subito il certificato (validità `CLIENT_CERT_DAYS`, default 365 giorni) e si collega su `8883`.
+3. riceve subito il certificato (validità di default 365 giorni, si cambia nelle Impostazioni) e si collega su `8883`.
 
 Nel pannello il dispositivo compare da solo con il **canale aperto**. L'in-out controlla la scadenza ogni ora e rinnova il certificato (con la stessa chiave) quando mancano meno di 60 giorni.
 
@@ -200,7 +200,7 @@ browser ──wss://BROKER_HOST/__remote/ssh/<ID>──▶ proxy remoto (client 
 - **Accesso al terminale**: serve il login del pannello; il websocket accetta solo connessioni dalla pagina del terminale (controllo dell'`Origin`). Ogni apertura è registrata negli eventi del dispositivo con l'utente usato.
 - **Windows**: se OpenSSH Server manca, l'in-out ne avvia l'installazione alla prima apertura (serve che giri come amministratore) e chiede di riprovare dopo qualche minuto. La chiave va in `C:\ProgramData\ssh\administrators_authorized_keys` per gli amministratori, altrimenti in `%USERPROFILE%\.ssh\authorized_keys`. Con utente `root` (default) si usa l'utente con cui gira l'in-out.
 - **File**: il pulsante *File* della pagina del terminale apre un pannello SFTP sulla stessa connessione: sfoglia le cartelle, scarica un file con un clic, carica file nella cartella aperta (fino a `SFTP_MAX_MB`). Ogni trasferimento è registrato negli eventi.
-- **Registrazioni**: tutto quello che compare nel terminale (comandi compresi) viene salvato in `/data/ssh-sessions/<ID>/` e si scarica dalla pagina del dispositivo; restano `RETENTION_DAYS` giorni. Negli eventi: apertura e chiusura con utente del pannello, durata e motivo.
+- **Registrazioni**: tutto quello che compare nel terminale (comandi compresi) viene salvato in `/data/ssh-sessions/<ID>/` e si scarica dalla pagina del dispositivo; restano per i giorni di conservazione. Negli eventi: apertura e chiusura con utente del pannello, durata e motivo.
 - **Inattività**: un terminale senza tasti premuti per `SSH_IDLE_MINUTES` minuti (default 30) viene chiuso.
 - **Chiave del broker**: nella pagina *Broker* c'è l'impronta e il pulsante *Rigenera chiave SSH*; ogni in-out sostituisce la vecchia alla prossima apertura.
 - **Stato della macchina**: nella pagina del dispositivo il riquadro *Macchina* mostra versione dell'in-out, sistema, uptime, CPU, memoria, disco e se il server SSH è pronto, letti dall'in-out attraverso il tunnel.
@@ -232,11 +232,11 @@ Il pannello si iscrive a `#` con sessione persistente e QoS 1: se il pannello è
 | `MUX_WEB_PROXY_PROTOCOL` | `1` | Invia l'IP del client a `MUX_WEB_UPSTREAM` con il PROXY protocol v2 |
 | `MUX_MAX_CONNECTIONS` | `2000` | Connessioni contemporanee massime sulla porta unica |
 | `BROKER_PUBLIC_PORT` | `8883` | Porta MQTT/TLS separata pubblicata |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / — | Accesso al pannello |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / — | Accesso al pannello (solo primo avvio) |
 | `SESSION_HTTPS_ONLY` | `1` | Cookie di sessione solo su HTTPS |
-| `RETENTION_DAYS` | `90` | Giorni di conservazione di messaggi ed eventi (`0` = per sempre) |
+| `RETENTION_DAYS` | `90` | Giorni di conservazione di messaggi ed eventi, `0` = per sempre (solo primo avvio) |
 | `MAX_MESSAGE_MB` | `64` | Dimensione massima di un messaggio |
-| `CLIENT_CERT_DAYS` | `365` | Validità dei certificati client (gli in-out li rinnovano da soli) |
+| `CLIENT_CERT_DAYS` | `365` | Validità dei certificati client (solo primo avvio) |
 | `ENROLL_ENABLED` | `1` | Registrazione automatica degli in-out sulla porta 8884 |
 | `ENROLL_PUBLIC_PORT` | `8884` | Porta di registrazione pubblicata |
 | `REMOTE_ENABLED` | `1` | Pulsante di accesso remoto agli in-out nel pannello |
@@ -249,6 +249,19 @@ Il pannello si iscrive a `#` con sessione persistente e QoS 1: se il pannello è
 | `TZ` | `Europe/Rome` | Fuso orario per le date nel pannello |
 
 Se cambi `BROKER_HOST`, il certificato del server viene rigenerato al riavvio. I certificati client restano validi, perché la CA non cambia.
+
+### Impostazioni dal pannello
+
+Utente e password del pannello, conservazione dello storico e durata dei certificati stanno nel database e si cambiano
+dalla pagina **Impostazioni**. Le variabili `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `RETENTION_DAYS` e `CLIENT_CERT_DAYS`
+servono solo la prima volta: all'avvio vengono copiate nel database se lì mancano, poi si possono togliere dal `.env`.
+La password è salvata come hash (scrypt). Cambiando le credenziali, le altre sessioni aperte decadono.
+
+Password dimenticata:
+
+```bash
+docker exec -it mqtt-broker python -m app.reset_password
+```
 
 ## Dati e backup
 
@@ -294,6 +307,8 @@ app/
   ssh_sessions.py  registrazioni delle sessioni del terminale
   static/xterm/  xterm.js 5.5.0 e addon-fit 0.10.0 (licenza MIT) per la pagina del terminale
   db.py        database esterno MySQL/MariaDB: schema, connessioni, chiavi del broker
+  settings.py  impostazioni modificabili dal pannello
+  reset_password.py  reimposta le credenziali del pannello
   local.py     stato temporaneo del container (SQLite)
 docker/        entrypoint e supervisord (Mosquitto, pannello, registrazione e porta unica nello stesso container)
 ```
