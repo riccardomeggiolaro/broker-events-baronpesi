@@ -23,6 +23,20 @@ def device_secret(device_id: str) -> str:
     return hmac.new(config.RECOVERY_KEY.encode(), f"baronpesi-device|{device_id}".encode(), hashlib.sha256).hexdigest()
 
 
+def _key_id() -> str:
+    """Identifica RECOVERY_KEY senza rivelarla: se cambia, i codici già consegnati non valgono più."""
+    return hmac.new(config.RECOVERY_KEY.encode(), b"baronpesi-key-id", hashlib.sha256).hexdigest()[:16]
+
+
+def delivered(device_id: str) -> None:
+    store.recovery_delivered(device_id, _key_id())
+
+
+def ready() -> dict[str, str]:
+    """In-out che riconosceranno questo broker anche con una CA nuova: {id: ultima consegna del codice}."""
+    return store.recovery_devices(_key_id()) if enabled() else {}
+
+
 def ca_fingerprint(ca: x509.Certificate) -> str:
     return ca.fingerprint(hashes.SHA256()).hex()
 

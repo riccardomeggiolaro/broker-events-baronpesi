@@ -20,6 +20,7 @@
       <dt>Autenticazione</dt><dd>certificato client (username e password vuoti)</dd>
       <dt>Stato</dt><dd>{% if online %}collegato da {{ online.ip }} dalle {{ online.since|dt }}{% else %}non collegato · ultimo accesso {{ device.last_seen_at|ago }}{% endif %}</dd>
       <dt>Messaggi ricevuti</dt><dd>{{ msg_count }} · <a href="/messages?device={{ device.id }}">vedi storico</a></dd>
+      <dt>Recupero automatico</dt><dd>{% if recovery_at %}pronto: se cambia la CA si ricollega da solo{% elif recovery_enabled %}non pronto: l'in-out deve essere aggiornato e collegarsi almeno una volta{% else %}non attivo: manca <code>RECOVERY_KEY</code>{% endif %}</dd>
       <dt>Creato il</dt><dd>{{ device.created_at|dt }}</dd>
     </dl>
 
