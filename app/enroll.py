@@ -37,7 +37,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from . import broker, config, db, local, pki, settings
+from . import broker, config, db, local, pki, settings, store
 
 MAX_CSR_BYTES = 8 * 1024
 RATE_WINDOW = 60
@@ -140,13 +140,13 @@ def enroll(body: EnrollRequest, request: Request):
     hostname = body.hostname.strip()[:100]
 
     cert_days = settings.client_cert_days()
-    with _enroll_lock, db.tx() as c:
+    with _enroll_lock, db.tx() as c, store.tx():
         device = c.execute("SELECT * FROM devices WHERE id=? FOR UPDATE", (device_id,)).fetchone()
         if device and not device["channel_open"]:
             db.add_event("denied", device_id, f"registrazione rifiutata da {ip}: canale chiuso")
             return _error(403, "channel_closed", "Canale chiuso sul broker: il dispositivo è bloccato")
 
-        certs = c.execute("SELECT * FROM certificates WHERE device_id=?", (device_id,)).fetchall()
+        certs = store.certs("device_id=?", device_id)
         same_key = [r for r in certs if pki.issued_public_key(r["pem"]) == key_der]
         if any(r["revoked_at"] and r["revoke_reason"] != RENEWED for r in same_key):
             db.add_event("denied", device_id, f"registrazione rifiutata da {ip}: chiave di un certificato revocato")

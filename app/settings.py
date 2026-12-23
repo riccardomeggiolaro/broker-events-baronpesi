@@ -11,7 +11,7 @@ import threading
 import time
 from functools import lru_cache
 
-from . import config, db
+from . import config, db, store
 
 CACHE_SECONDS = 5  # pannello e registrazione sono processi diversi: ognuno rilegge ogni tanto
 
@@ -89,7 +89,7 @@ def check_login(username: str, password: str) -> bool:
 def session_tag() -> str:
     """Cambia con utente o password: le sessioni aperte con le credenziali precedenti decadono."""
     raw = f"{config.ADMIN_USERNAME}|{config.ADMIN_PASSWORD}"
-    return hmac.new(db.session_key().encode(), raw.encode(), hashlib.sha256).hexdigest()[:16]
+    return hmac.new(store.session_key().encode(), raw.encode(), hashlib.sha256).hexdigest()[:16]
 
 
 def session_user(session) -> str | None:

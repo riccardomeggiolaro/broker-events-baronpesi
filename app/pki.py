@@ -5,12 +5,10 @@ Tutte le chiavi sono ECDSA P-256. La CA firma:
 - il certificato interno del pannello (CN = __monitor__)
 - un certificato client per ogni dispositivo (CN = ID del dispositivo)
 
-Chiavi e certificati stanno nel database (`secrets` e `certificates.pem`). In PKI_DIR ci
-sono solo le copie che Mosquitto e i client MQTT devono leggere da file, riscritte a ogni
-avvio. La chiave della CA non viene mai scritta su disco.
+Chiavi e certificati stanno in file dentro PKI_DIR (vedi store.py): chi legge `ca.key` può
+creare certificati validi.
 """
 import ipaddress
-import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -19,8 +17,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from . import config, db
+from . import config, db, store
 
+CA_KEY = config.PKI_DIR / "ca.key"
 CA_CRT = config.PKI_DIR / "ca.crt"
 SERVER_KEY = config.PKI_DIR / "server.key"
 SERVER_CRT = config.PKI_DIR / "server.crt"
@@ -35,15 +34,6 @@ CRL_DAYS = 365 * 10  # la CRL viene comunque rigenerata a ogni avvio e a ogni re
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def _write_file(path: Path, text: str, mode: int) -> None:
-    # Nome temporaneo univoco: pannello e servizio di registrazione possono scrivere insieme
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.touch(mode=0o600)
-    tmp.write_text(text)
-    tmp.chmod(mode)
-    tmp.replace(path)
 
 
 def _key_pem(key) -> str:
@@ -62,28 +52,27 @@ def load_cert(path: Path) -> x509.Certificate:
     return x509.load_pem_x509_certificate(path.read_bytes())
 
 
-def _load_pair(name: str) -> tuple[str, str] | None:
-    """(chiave, certificato) in PEM dal database, None se non sono ancora stati creati."""
-    key, crt = db.secret_get(f"{name}.key"), db.secret_get(f"{name}.crt")
-    if key is None and crt is None:
-        return None
-    if key is None or crt is None:
-        raise RuntimeError(f"nel database manca la chiave o il certificato '{name}': ripristina un backup")
-    return key, crt
+def _pair_exists(key_path: Path, crt_path: Path) -> bool:
+    return key_path.exists() and crt_path.exists()
+
+
+def _save_pair(key_path: Path, crt_path: Path, key, cert: x509.Certificate) -> None:
+    store.write_file(key_path, _key_pem(key))
+    store.write_file(crt_path, _cert_pem(cert), 0o644)
 
 
 def _load_ca():
-    pair = _load_pair("ca")
-    if pair is None:
-        raise RuntimeError("CA non presente nel database")
-    key = serialization.load_pem_private_key(pair[0].encode(), password=None)
-    return key, x509.load_pem_x509_certificate(pair[1].encode())
+    key = serialization.load_pem_private_key(CA_KEY.read_bytes(), password=None)
+    return key, load_cert(CA_CRT)
 
 
 def ensure_ca() -> bool:
     """Crea la CA se manca. Ritorna True se è stata creata."""
-    if _load_pair("ca"):
+    if _pair_exists(CA_KEY, CA_CRT):
         return False
+    if store.certs_count()[0]:
+        # Una CA nuova scollegherebbe tutti gli in-out: meglio fermarsi
+        raise RuntimeError(f"in {config.PKI_DIR} mancano ca.key o ca.crt: ripristina un backup")
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([
         x509.NameAttribute(NameOID.COMMON_NAME, "Baron Pesi MQTT CA"),
@@ -111,9 +100,7 @@ def ensure_ca() -> bool:
         .add_extension(ski, critical=False)
         .sign(key, hashes.SHA256())
     )
-    with db.tx():
-        db.secret_add("ca.key", _key_pem(key))
-        db.secret_add("ca.crt", _cert_pem(cert))
+    _save_pair(CA_KEY, CA_CRT, key, cert)
     return True
 
 
@@ -169,22 +156,23 @@ def _issue(cn: str, days: int, server_names: list[str] | None = None, public_key
     return key, builder.sign(ca_key, hashes.SHA256())
 
 
-def _save_pair(name: str, key, cert: x509.Certificate) -> None:
-    with db.tx():
-        db.secret_set(f"{name}.key", _key_pem(key))
-        db.secret_set(f"{name}.crt", _cert_pem(cert))
-
-
 def server_names() -> list[str]:
     names = [config.BROKER_HOST, "localhost", "127.0.0.1"]
     return list(dict.fromkeys(n for n in names if n))
 
 
+def _issued_by_ca(cert: x509.Certificate) -> bool:
+    try:
+        cert.verify_directly_issued_by(load_cert(CA_CRT))
+        return True
+    except Exception:
+        return False
+
+
 def ensure_server_cert(force: bool = False) -> bool:
     """Crea (o ricrea se l'host è cambiato) il certificato del broker."""
-    pair = _load_pair("server")
-    if pair and not force:
-        cert = x509.load_pem_x509_certificate(pair[1].encode())
+    if _pair_exists(SERVER_KEY, SERVER_CRT) and not force:
+        cert = load_cert(SERVER_CRT)
         try:
             san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
             current = {str(v) for v in san.get_values_for_type(x509.DNSName)}
@@ -192,20 +180,20 @@ def ensure_server_cert(force: bool = False) -> bool:
         except x509.ExtensionNotFound:
             current = set()
         expiring = cert.not_valid_after_utc < _now() + timedelta(days=30)
-        if set(server_names()) <= current and not expiring:
+        if set(server_names()) <= current and not expiring and _issued_by_ca(cert):
             return False
     key, cert = _issue(config.BROKER_HOST, SERVER_DAYS, server_names())
-    _save_pair("server", key, cert)
+    _save_pair(SERVER_KEY, SERVER_CRT, key, cert)
     return True
 
 
 def ensure_monitor_cert() -> None:
-    pair = _load_pair("monitor")
-    if pair:
-        if x509.load_pem_x509_certificate(pair[1].encode()).not_valid_after_utc > _now() + timedelta(days=30):
+    if _pair_exists(MONITOR_KEY, MONITOR_CRT):
+        cert = load_cert(MONITOR_CRT)
+        if cert.not_valid_after_utc > _now() + timedelta(days=30) and _issued_by_ca(cert):
             return
     key, cert = _issue(config.MONITOR_ID, SERVER_DAYS)
-    _save_pair("monitor", key, cert)
+    _save_pair(MONITOR_KEY, MONITOR_CRT, key, cert)
 
 
 # ----------------------------------------------------------------------
@@ -229,24 +217,18 @@ def issued_public_key(pem: str) -> bytes:
 
 
 def _register(device_id: str, serial: str, cert: x509.Certificate) -> None:
-    db.conn().execute(
-        "INSERT INTO certificates(serial, device_id, pem, not_before, not_after, issued_at) VALUES(?,?,?,?,?,?)",
-        (
-            serial,
-            device_id,
-            _cert_pem(cert),
-            cert.not_valid_before_utc.isoformat(timespec="seconds"),
-            cert.not_valid_after_utc.isoformat(timespec="seconds"),
-            db.now(),
-        ),
+    store.add_cert(
+        serial=serial,
+        device_id=device_id,
+        pem=_cert_pem(cert),
+        not_before=cert.not_valid_before_utc.isoformat(timespec="seconds"),
+        not_after=cert.not_valid_after_utc.isoformat(timespec="seconds"),
+        issued_at=db.now(),
     )
 
 
 def revoke(serial: str, reason: str = "") -> None:
-    db.conn().execute(
-        "UPDATE certificates SET revoked_at=?, revoke_reason=? WHERE serial=? AND revoked_at IS NULL",
-        (db.now(), reason, serial),
-    )
+    store.revoke_cert(serial, reason)
 
 
 def write_crl() -> None:
@@ -258,7 +240,7 @@ def write_crl() -> None:
         .last_update(now - timedelta(minutes=5))
         .next_update(now + timedelta(days=CRL_DAYS))
     )
-    for row in db.q("SELECT serial, revoked_at FROM certificates WHERE revoked_at IS NOT NULL"):
+    for row in store.certs("revoked_at IS NOT NULL"):
         revoked = (
             x509.RevokedCertificateBuilder()
             .serial_number(int(row["serial"], 16))
@@ -268,11 +250,10 @@ def write_crl() -> None:
         builder = builder.add_revoked_certificate(revoked)
     # Canale chiuso: i certificati validi del dispositivo sono "sospesi" (certificateHold),
     # una revoca temporanea che sparisce dalla CRL quando il canale viene riaperto.
-    held = db.q(
-        """SELECT c.serial FROM certificates c JOIN devices d ON d.id = c.device_id
-           WHERE c.revoked_at IS NULL AND d.channel_open = 0"""
-    )
-    for row in held:
+    closed = {r["id"] for r in db.q("SELECT id FROM devices WHERE channel_open = 0")}
+    for row in store.certs("revoked_at IS NULL"):
+        if row["device_id"] not in closed:
+            continue
         revoked = (
             x509.RevokedCertificateBuilder()
             .serial_number(int(row["serial"], 16))
@@ -282,7 +263,7 @@ def write_crl() -> None:
         )
         builder = builder.add_revoked_certificate(revoked)
     crl = builder.sign(ca_key, hashes.SHA256())
-    _write_file(CRL, crl.public_bytes(serialization.Encoding.PEM).decode(), 0o644)
+    store.write_file(CRL, crl.public_bytes(serialization.Encoding.PEM).decode(), 0o644)
 
 
 def cert_info(path: Path) -> dict:
@@ -296,27 +277,15 @@ def cert_info(path: Path) -> dict:
     }
 
 
-def _set_aside_old_pki() -> None:
-    """Se in PKI_DIR c'è la CA di un'installazione precedente al database esterno (l'unica
-    con ca.key su disco), la conserva con un altro nome invece di sovrascriverla."""
-    if (config.PKI_DIR / "ca.key").exists():
-        old = config.PKI_DIR.with_name(f"pki.old-{_now():%Y%m%d%H%M%S}")
-        config.PKI_DIR.rename(old)
-        print(f"[pki] CA precedente conservata in {old}: non è più usata", flush=True)
-
-
 def bootstrap() -> None:
-    _set_aside_old_pki()
-    config.PKI_DIR.mkdir(parents=True, exist_ok=True)
-    config.PKI_DIR.chmod(0o700)
     if ensure_ca():
-        print("[pki] CA creata e salvata nel database", flush=True)
+        print(f"[pki] CA creata in {config.PKI_DIR}", flush=True)
+        if db.q1("SELECT COUNT(*) AS n FROM devices")["n"]:
+            text = ("creata una CA nuova: gli in-out già registrati devono registrarsi di nuovo. Se hai spostato "
+                    "il container, copia anche /data/pki dal vecchio e riavvia")
+            db.add_event("admin", None, text)
+            print(f"[pki] ATTENZIONE: {text}", flush=True)
     if ensure_server_cert():
         print(f"[pki] certificato server creato per {', '.join(server_names())}", flush=True)
     ensure_monitor_cert()
-    _write_file(CA_CRT, db.secret_get("ca.crt"), 0o644)
-    for name, key_path, crt_path in (("server", SERVER_KEY, SERVER_CRT), ("monitor", MONITOR_KEY, MONITOR_CRT)):
-        key, crt = _load_pair(name)
-        _write_file(key_path, key, 0o600)
-        _write_file(crt_path, crt, 0o644)
     write_crl()

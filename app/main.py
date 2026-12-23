@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import broker, config, db, ingest, local, pki, settings, ssh, ssh_sessions
+from . import broker, config, db, ingest, local, pki, settings, ssh, ssh_sessions, store
 
 BASE = Path(__file__).parent
 DEVICE_ID_RE = config.DEVICE_ID_RE
@@ -56,8 +56,6 @@ FINGERPRINT_SQL = """
 SELECT (SELECT COALESCE(MAX(id), 0) FROM events) AS ev,
        (SELECT COALESCE(MAX(id), 0) FROM messages) AS msg,
        (SELECT COUNT(*) FROM messages) AS msg_n,
-       (SELECT COUNT(*) FROM certificates) AS crt,
-       (SELECT COUNT(revoked_at) FROM certificates) AS crt_rev,
        (SELECT COUNT(*) FROM devices) AS dev,
        (SELECT COALESCE(BIT_XOR(CRC32(CONCAT_WS('|', id, channel_open, name, notes,
                                                 COALESCE(renew_requested_at, '')))), 0)
@@ -72,7 +70,7 @@ def watch_changes(stop: threading.Event, interval: float = 1.0) -> None:
         if not hub.clients:
             continue  # nessuna pagina aperta: niente query al database
         try:
-            row = tuple(db.q1(FINGERPRINT_SQL).values())
+            row = (*db.q1(FINGERPRINT_SQL).values(), *store.certs_count())
         except Exception as e:  # database non raggiungibile: si riprova al giro dopo
             print(f"[watch] {e}", flush=True)
             continue
@@ -219,7 +217,7 @@ async def require_login(request: Request, call_next):
 # Aggiunto dopo il controllo di login così da esserne lo strato esterno (la sessione è già decodificata)
 app.add_middleware(
     SessionMiddleware,
-    secret_key=db.session_key(),
+    secret_key=store.session_key(),
     session_cookie="broker_session",
     max_age=12 * 3600,
     same_site="strict",
@@ -278,14 +276,16 @@ def _devices_with_state() -> list[dict]:
     rows = db.q(
         f"""SELECT d.*,
                   (SELECT COUNT(*) FROM messages m WHERE m.device_id=d.id) AS msg_count,
-                  (SELECT MAX(received_at) FROM messages m WHERE m.device_id=d.id) AS last_msg_at,
-                  (SELECT not_after FROM certificates c WHERE c.device_id=d.id AND c.revoked_at IS NULL
-                     ORDER BY issued_at DESC LIMIT 1) AS cert_until
+                  (SELECT MAX(received_at) FROM messages m WHERE m.device_id=d.id) AS last_msg_at
            FROM devices d ORDER BY d.name {db.NOCASE}, d.id"""
     )
+    cert_until = {}
+    for c in store.certs("revoked_at IS NULL"):
+        cert_until.setdefault(c["device_id"], c["not_after"])  # il più recente
     out = []
     for r in rows:
         d = dict(r)
+        d["cert_until"] = cert_until.get(d["id"])
         d["online"] = d["id"] in online
         d["online_since"] = online.get(d["id"], {}).get("since")
         d["online_ip"] = online.get(d["id"], {}).get("ip")
@@ -372,7 +372,7 @@ def devices_page(request: Request):
 def device_page(request: Request, device_id: str):
     device = _get_device(device_id)
     online = presence.snapshot().get(device_id)
-    certs = db.q("SELECT * FROM certificates WHERE device_id=? ORDER BY issued_at DESC", device_id)
+    certs = store.certs("device_id=?", device_id)
     events = db.q("SELECT * FROM events WHERE device_id=? ORDER BY id DESC LIMIT 30", device_id)
     messages = db.q(
         """SELECT m.*, (SELECT COUNT(*) FROM attachments a WHERE a.message_id=m.id) AS n_files
@@ -451,8 +451,7 @@ def cancel_certificate_request(request: Request, device_id: str):
 
 @app.post("/devices/{device_id}/certificates/{serial}/revoke")
 def revoke_certificate(request: Request, device_id: str, serial: str):
-    row = db.q1("SELECT * FROM certificates WHERE serial=? AND device_id=?", serial, device_id)
-    if not row:
+    if not store.certs("serial=? AND device_id=?", serial, device_id):
         raise HTTPException(404)
     with db.tx():
         pki.revoke(serial, "revocato dall'amministratore")
@@ -466,7 +465,7 @@ def revoke_certificate(request: Request, device_id: str, serial: str):
 def delete_device(request: Request, device_id: str, delete_messages: int = Form(0)):
     _get_device(device_id)
     with db.tx() as c:
-        for r in c.execute("SELECT serial FROM certificates WHERE device_id=? AND revoked_at IS NULL", (device_id,)).fetchall():
+        for r in store.certs("device_id=? AND revoked_at IS NULL", device_id):
             pki.revoke(r["serial"], "dispositivo eliminato")
         c.execute("DELETE FROM devices WHERE id=?", (device_id,))
         if delete_messages:
@@ -623,7 +622,7 @@ async def ws_live(ws: WebSocket):
 # ----------------------------------------------------------------------
 @app.get("/broker", response_class=HTMLResponse)
 def broker_page(request: Request):
-    revoked = db.q("SELECT * FROM certificates WHERE revoked_at IS NOT NULL ORDER BY revoked_at DESC LIMIT 50")
+    revoked = sorted(store.certs("revoked_at IS NOT NULL"), key=lambda c: c["revoked_at"], reverse=True)[:50]
     return render(
         request, "broker.html",
         ca=pki.cert_info(pki.CA_CRT), server=pki.cert_info(pki.SERVER_CRT), server_names=pki.server_names(),

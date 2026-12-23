@@ -41,7 +41,7 @@
       <dt>Nomi (SAN)</dt><dd class="mono">{{ server_names|join(', ') }}</dd>
       <dt>Valido fino al</dt><dd>{{ server.not_after|dt(false) }}</dd>
     </dl>
-    <p class="muted small">Il certificato del server viene rigenerato automaticamente all'avvio se cambia <code>BROKER_HOST</code> o se sta per scadere. La chiave della CA è nel database: fanne un backup.</p>
+    <p class="muted small">Il certificato del server viene rigenerato automaticamente all'avvio se cambia <code>BROKER_HOST</code> o se sta per scadere. La chiave della CA è in <code>/data/pki</code>: fanne un backup.</p>
   </section>
 </div>
 
@@ -52,7 +52,7 @@
     <dt>Impronta</dt><dd class="mono tiny">{{ ssh_fingerprint }}</dd>
     <dt>Creata il</dt><dd>{{ ssh_key_created|dt }}</dd>
   </dl>
-  <p class="muted small">Con questa chiave il pannello apre il terminale sugli in-out. La privata resta nel database del broker;
+  <p class="muted small">Con questa chiave il pannello apre il terminale sugli in-out. La privata resta sul broker;
     gli in-out installano da soli la pubblica, valida solo per le connessioni dal tunnel. Se la rigeneri, ogni in-out sostituisce la vecchia
     alla prossima apertura del terminale: chi ha copiato la vecchia chiave privata non può più usarla.</p>
   <form method="post" action="/broker/ssh-key/regenerate" data-confirm="Creare una nuova chiave SSH? La vecchia smette di essere usata subito e viene sostituita su ogni in-out alla prossima apertura del terminale.">
