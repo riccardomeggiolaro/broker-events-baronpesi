@@ -65,7 +65,7 @@ Nel `.env`: `DATABASE_URL=mysql://broker:una-password-lunga@db.example.com:3306/
   archiviati quando il database torna. La coda tiene fino a 5000 messaggi o 1 GB: oltre, i nuovi vengono persi. Nel frattempo il pannello e le nuove registrazioni non funzionano.
 - **Un solo broker per database**: spegni il vecchio container prima di avviare quello nuovo.
 - **Installazioni precedenti** (SQLite in `/data`): i dati non vengono importati. Viene creata una CA nuova e la vecchia
-  cartella `pki` resta in `/data/pki.old-<data>`; gli in-out già registrati devono dimenticare la vecchia CA e registrarsi di nuovo.
+  cartella `pki` resta in `/data/pki.old-<data>`; gli in-out già registrati devono [passare alla nuova](#se-cambia-la-ca-del-broker).
 
 ### Spostare il container
 
@@ -132,7 +132,7 @@ Sull'in-out, nella pagina **Broker MQTT**, imposta solo:
 
 Al salvataggio l'in-out:
 
-1. scarica la CA del broker da `https://BROKER_HOST:8884/ca.crt` e la salva (**fiducia al primo contatto**): da quel momento verifica sempre quella;
+1. scarica la CA del broker e la salva: da quel momento verifica sempre quella. La chiede prima a `https://BROKER_HOST/ca.crt`, verificando il certificato pubblico del dominio; se non è disponibile (rete locale, IP) la prende da `https://BROKER_HOST:8884/ca.crt` senza verifica (**fiducia al primo contatto**);
 2. genera la sua chiave privata (EC P-256, non lascia mai l'in-out) e invia una richiesta CSR con il suo client ID;
 3. riceve subito il certificato (validità di default 365 giorni, si cambia nelle Impostazioni) e si collega su `8883`.
 
@@ -146,6 +146,20 @@ Nel pannello il dispositivo compare da solo con il **canale aperto**. L'in-out c
 | dispositivo eliminato o certificato revocato dal pannello | l'in-out, rifiutato da Mosquitto, controlla la CRL (`https://BROKER_HOST:8884/crl.pem`), elimina il certificato e si registra di nuovo da solo (con il canale chiuso invece aspetta) |
 | chiave di un certificato revocato dall'amministratore | rifiutata: l'in-out genera una nuova chiave e riprova |
 | altra chiave, ma il dispositivo ha già un certificato valido (es. in-out reinstallato) | rifiutata: revoca il vecchio certificato dal pannello e l'in-out si registra da solo al tentativo successivo (ogni 30 s) |
+
+### Se cambia la CA del broker
+
+Se la CA va persa (database perso senza backup) il broker ne crea una nuova. Gli in-out aggiornati la recuperano da soli:
+
+1. il broker non è più riconosciuto dalla CA salvata;
+2. l'in-out chiede quella nuova a `https://BROKER_HOST/ca.crt` (porta 443) e la accetta **solo** se il certificato
+   pubblico del dominio (Let's Encrypt) è valido;
+3. si registra di nuovo e invia le pesate rimaste in coda.
+
+Serve quindi `docker-compose.yml` con Caddy e un **nome di dominio** come `BROKER_HOST`. Con un indirizzo IP o in rete
+locale senza HTTPS sulla 443 il recupero non è possibile: su ogni in-out va eliminata e reimpostata la configurazione del
+broker. Lo stesso vale per gli in-out con una versione precedente. Chi controlla il DNS del dominio controlla anche la
+fiducia degli in-out: proteggi quell'accesso.
 
 ### Nuovo certificato dal pannello
 
@@ -273,7 +287,7 @@ Nel volume `broker_data` (`/data` nel container):
 /data/local.sqlite3   stato temporaneo del container
 ```
 
-**Fai il backup del database**: senza la chiave della CA bisogna rilasciare nuovi certificati a tutti gli in-out.
+**Fai il backup del database**: senza, si perdono lo storico e la CA e tutti gli in-out devono registrarsi di nuovo (vedi [Se cambia la CA](#se-cambia-la-ca-del-broker)).
 Il backup contiene chiavi private: conservalo in un posto protetto.
 
 ```bash
