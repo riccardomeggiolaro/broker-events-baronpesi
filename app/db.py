@@ -92,6 +92,11 @@ SCHEMA = [
         KEY ix_evt_device (device_id, ts),
         KEY ix_evt_ts (ts)
     ) {_TABLE}""",
+    # Impostazioni modificabili dal pannello (app/settings.py)
+    f"""CREATE TABLE IF NOT EXISTS settings (
+        name        VARCHAR(64) NOT NULL PRIMARY KEY,
+        value       TEXT NOT NULL
+    ) {_TABLE}""",
     # Chiavi e certificati del broker (CA, server, pannello, SSH, firma dei cookie)
     f"""CREATE TABLE IF NOT EXISTS secrets (
         name        VARCHAR(64) NOT NULL PRIMARY KEY,

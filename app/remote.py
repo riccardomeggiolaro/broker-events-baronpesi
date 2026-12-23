@@ -45,7 +45,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import asyncssh
 
-from . import config, db
+from . import config, db, settings
 from .ssh import SSHSessionError, TunnelSSH
 from .ssh_sessions import Recorder
 from .tunnel import Tunnel
@@ -101,8 +101,7 @@ def _panel_user(conn) -> str | None:
         session = json.loads(b64decode(data))
     except (itsdangerous.BadSignature, ValueError):
         return None
-    user = session.get("user") if isinstance(session, dict) else None
-    return str(user) if user else None
+    return settings.session_user(session)
 
 
 def _logged_in(conn) -> bool:

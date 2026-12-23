@@ -1,7 +1,6 @@
 """Pannello web del broker: dispositivi, certificati, canali, monitor live e storico."""
 import asyncio
 import hashlib
-import hmac
 import json
 import os
 import shutil
@@ -20,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import broker, config, db, ingest, local, pki, ssh, ssh_sessions
+from . import broker, config, db, ingest, local, pki, settings, ssh, ssh_sessions
 
 BASE = Path(__file__).parent
 DEVICE_ID_RE = config.DEVICE_ID_RE
@@ -98,6 +97,7 @@ async def lifespan(app: FastAPI):
     ingestor.start()
     yield
     stop_event.set()
+    ingest.purge_now.set()
     presence.stop()
     ingestor.stop()
 
@@ -179,7 +179,8 @@ templates.env.globals["broker_port"] = config.BROKER_PUBLIC_PORT
 templates.env.globals["mux_port"] = config.MUX_PUBLIC_PORT if config.MUX_ENABLED else 0
 templates.env.globals["alpn_mqtt"] = config.ALPN_MQTT
 templates.env.globals["alpn_enroll"] = config.ALPN_ENROLL
-templates.env.globals["retention_days"] = config.RETENTION_DAYS
+templates.env.globals["retention_text"] = settings.retention_text
+templates.env.globals["session_user"] = settings.session_user
 templates.env.globals["max_message_mb"] = config.MAX_MESSAGE_MB
 
 
@@ -198,7 +199,7 @@ def redirect(url: str) -> RedirectResponse:
 
 
 # ----------------------------------------------------------------------
-# Autenticazione (un solo amministratore, credenziali da variabili d'ambiente)
+# Autenticazione (un solo amministratore, credenziali nel database: app/settings.py)
 # ----------------------------------------------------------------------
 PUBLIC_PATHS = ("/login", "/static/", "/healthz")
 _failed: dict[str, list[float]] = {}
@@ -207,7 +208,7 @@ _failed: dict[str, list[float]] = {}
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
-    if not path.startswith(PUBLIC_PATHS) and not request.session.get("user"):
+    if not path.startswith(PUBLIC_PATHS) and not settings.session_user(request.session):
         if path.startswith("/api/"):
             return JSONResponse({"detail": "non autenticato"}, status_code=401)
         return redirect("/login")
@@ -230,9 +231,15 @@ def _client_ip(request: Request) -> str:
     return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
 
 
+def _start_session(request: Request, username: str) -> None:
+    request.session.clear()
+    request.session["user"] = username
+    request.session["tag"] = settings.session_tag()
+
+
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
-    return render(request, "login.html", configured=bool(config.ADMIN_PASSWORD))
+    return render(request, "login.html", configured=settings.admin_configured())
 
 
 @app.post("/login")
@@ -243,9 +250,7 @@ def login(request: Request, username: str = Form(...), password: str = Form(...)
     if len(attempts) >= 5:
         flash(request, "Troppi tentativi falliti: riprova tra qualche minuto.", "error")
         return redirect("/login")
-    ok = bool(config.ADMIN_PASSWORD) and hmac.compare_digest(
-        username.encode(), config.ADMIN_USERNAME.encode()
-    ) & hmac.compare_digest(password.encode(), config.ADMIN_PASSWORD.encode())
+    ok = settings.check_login(username, password)
     if not ok:
         attempts.append(now)
         _failed[ip] = attempts
@@ -253,8 +258,7 @@ def login(request: Request, username: str = Form(...), password: str = Form(...)
         flash(request, "Credenziali non valide.", "error")
         return redirect("/login")
     _failed.pop(ip, None)
-    request.session.clear()
-    request.session["user"] = username
+    _start_session(request, username)
     return redirect("/")
 
 
@@ -599,7 +603,7 @@ def live_page(request: Request):
 
 @app.websocket("/ws/live")
 async def ws_live(ws: WebSocket):
-    if not ws.session.get("user"):
+    if not settings.session_user(ws.session):
         await ws.close(code=4401)
         return
     await ws.accept()
@@ -658,3 +662,59 @@ def reload_broker(request: Request):
     broker.apply()
     flash(request, "ACL e lista dei certificati revocati riscritte, broker ricaricato.")
     return redirect("/broker")
+
+
+# ----------------------------------------------------------------------
+# Impostazioni
+# ----------------------------------------------------------------------
+def _settings_page(request: Request, retention: int, cert_days: int, pending: int = 0) -> HTMLResponse:
+    return render(request, "settings.html", s=settings, retention=retention, cert_days=cert_days, pending=pending)
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request):
+    return _settings_page(request, settings.retention_days(fresh=True), settings.client_cert_days())
+
+
+@app.post("/settings/data")
+def save_data_settings(request: Request, retention: int = Form(...), cert_days: int = Form(...), confirm: int = Form(0)):
+    if not 0 <= retention <= settings.RETENTION_MAX or not settings.CERT_DAYS_MIN <= cert_days <= settings.CERT_DAYS_MAX:
+        flash(request, "Valori non validi: non è cambiato nulla.", "error")
+        return redirect("/settings")
+    old_retention, old_cert = settings.retention_days(fresh=True), settings.client_cert_days()
+    if retention and not confirm and (not old_retention or retention < old_retention):
+        # Conservazione più breve: prima di cancellare si mostra quanti messaggi si perdono
+        n = db.q1("SELECT COUNT(*) AS n FROM messages WHERE received_at < ?", ingest.cutoff_for(retention))["n"]
+        if n:
+            return _settings_page(request, retention, cert_days, pending=n)
+    settings.save({"retention_days": retention, "client_cert_days": cert_days})
+    if (retention, cert_days) != (old_retention, old_cert):
+        db.add_event("admin", None, f"impostazioni: conservazione {old_retention} → {retention} giorni, "
+                                    f"certificati {old_cert} → {cert_days} giorni")
+    ingest.purge_now.set()
+    flash(request, "Impostazioni salvate.")
+    return redirect("/settings")
+
+
+@app.post("/settings/access")
+def save_access(request: Request, username: str = Form(...), current: str = Form(...),
+                password: str = Form(""), repeat: str = Form("")):
+    username = username.strip()
+    error = None
+    if not username or len(username) > 64:
+        error = "Utente non valido."
+    elif password != repeat:
+        error = "Le due nuove password non coincidono."
+    elif password and len(password) < settings.PASSWORD_MIN:
+        error = f"La nuova password deve avere almeno {settings.PASSWORD_MIN} caratteri."
+    elif not settings.check_login(settings.admin_username(), current):
+        time.sleep(1)
+        error = "La password attuale non è corretta."
+    if error:
+        flash(request, error + " Non è cambiato nulla.", "error")
+        return redirect("/settings")
+    settings.set_admin(username, password or None)
+    db.add_event("admin", None, f"cambiate le credenziali del pannello (utente {username})")
+    _start_session(request, username)
+    flash(request, "Accesso al pannello aggiornato.")
+    return redirect("/settings")

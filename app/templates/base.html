@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="/static/favicon.png">
 </head>
 <body>
-{% if request.session.get('user') %}
+{% if session_user(request.session) %}
 <header class="topbar">
   <a class="brand" href="/"><img src="/static/logo.png" alt="Baron Pesi"><span>Broker MQTT</span></a>
   <nav>
@@ -17,6 +17,7 @@
     <a href="/live" class="{{ 'active' if nav == 'live' }}">Live</a>
     <a href="/messages" class="{{ 'active' if nav in ('messages', 'message') }}">Storico</a>
     <a href="/broker" class="{{ 'active' if nav == 'broker' }}">Broker</a>
+    <a href="/settings" class="{{ 'active' if nav == 'settings' }}">Impostazioni</a>
   </nav>
   <span class="live-state" id="live-state" hidden></span>
   <form method="post" action="/logout" class="logout"><button class="btn ghost small">Esci</button></form>

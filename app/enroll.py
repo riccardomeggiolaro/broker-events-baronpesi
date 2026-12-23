@@ -37,7 +37,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from . import broker, config, db, local, pki
+from . import broker, config, db, local, pki, settings
 
 MAX_CSR_BYTES = 8 * 1024
 RATE_WINDOW = 60
@@ -139,6 +139,7 @@ def enroll(body: EnrollRequest, request: Request):
     key_der = pki.public_key_der(public_key)
     hostname = body.hostname.strip()[:100]
 
+    cert_days = settings.client_cert_days()
     with _enroll_lock, db.tx() as c:
         device = c.execute("SELECT * FROM devices WHERE id=? FOR UPDATE", (device_id,)).fetchone()
         if device and not device["channel_open"]:
@@ -167,7 +168,7 @@ def enroll(body: EnrollRequest, request: Request):
                 "INSERT INTO devices(id, name, notes, created_at) VALUES(?,?,?,?)",
                 (device_id, hostname, "", db.now()),
             )
-        serial, cert = pki.sign_device_csr(device_id, public_key, config.CLIENT_CERT_DAYS)
+        serial, cert = pki.sign_device_csr(device_id, public_key, cert_days)
         # Il certificato in uso resta valido fino alla scadenza: se l'in-out non riesce a
         # salvare quello nuovo può continuare a collegarsi. I precedenti vengono revocati.
         for r in sorted(renew, key=lambda r: r["issued_at"])[:-1]:

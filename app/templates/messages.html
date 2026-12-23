@@ -2,7 +2,7 @@
 {% from "_macros.html" import messages_table %}
 {% block title %}Storico{% endblock %}
 {% block content %}
-<div class="page-head"><h1>Storico messaggi</h1><span class="muted" data-live="total">{{ total }} messaggi · conservati {{ retention_days }} giorni</span></div>
+<div class="page-head"><h1>Storico messaggi</h1><span class="muted" data-live="total">{{ total }} messaggi · conservati {{ retention_text() }}</span></div>
 
 <form method="get" action="/messages" class="card filters">
   <label>Dispositivo
