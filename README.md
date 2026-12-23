@@ -232,7 +232,7 @@ Il pannello si iscrive a `#` con sessione persistente e QoS 1: se il pannello è
 | `MUX_WEB_PROXY_PROTOCOL` | `1` | Invia l'IP del client a `MUX_WEB_UPSTREAM` con il PROXY protocol v2 |
 | `MUX_MAX_CONNECTIONS` | `2000` | Connessioni contemporanee massime sulla porta unica |
 | `BROKER_PUBLIC_PORT` | `8883` | Porta MQTT/TLS separata pubblicata |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / — | Accesso al pannello (solo primo avvio) |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / — | Accesso al pannello |
 | `SESSION_HTTPS_ONLY` | `1` | Cookie di sessione solo su HTTPS |
 | `RETENTION_DAYS` | `90` | Giorni di conservazione di messaggi ed eventi, `0` = per sempre (solo primo avvio) |
 | `MAX_MESSAGE_MB` | `64` | Dimensione massima di un messaggio |
@@ -252,16 +252,12 @@ Se cambi `BROKER_HOST`, il certificato del server viene rigenerato al riavvio. I
 
 ### Impostazioni dal pannello
 
-Utente e password del pannello, conservazione dello storico e durata dei certificati stanno nel database e si cambiano
-dalla pagina **Impostazioni**. Le variabili `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `RETENTION_DAYS` e `CLIENT_CERT_DAYS`
-servono solo la prima volta: all'avvio vengono copiate nel database se lì mancano, poi si possono togliere dal `.env`.
-La password è salvata come hash (scrypt). Cambiando le credenziali, le altre sessioni aperte decadono.
+Conservazione dello storico e durata dei certificati stanno nel database e si cambiano dalla pagina **Impostazioni**. Le
+variabili `RETENTION_DAYS` e `CLIENT_CERT_DAYS` servono solo la prima volta: all'avvio vengono copiate nel database se lì
+mancano, poi si possono togliere dal `.env`.
 
-Password dimenticata:
-
-```bash
-docker exec -it mqtt-broker python -m app.reset_password
-```
+Utente e password del pannello restano nel `.env` (`ADMIN_USERNAME`, `ADMIN_PASSWORD`) e servono a ogni avvio. Per
+cambiarli modifica il `.env` e ricrea il container: le sessioni aperte decadono.
 
 ## Dati e backup
 
@@ -308,7 +304,6 @@ app/
   static/xterm/  xterm.js 5.5.0 e addon-fit 0.10.0 (licenza MIT) per la pagina del terminale
   db.py        database esterno MySQL/MariaDB: schema, connessioni, chiavi del broker
   settings.py  impostazioni modificabili dal pannello
-  reset_password.py  reimposta le credenziali del pannello
   local.py     stato temporaneo del container (SQLite)
 docker/        entrypoint e supervisord (Mosquitto, pannello, registrazione e porta unica nello stesso container)
 ```

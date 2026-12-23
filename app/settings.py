@@ -2,13 +2,14 @@
 
 Al primo avvio i valori vengono presi dalle variabili d'ambiente (`.env`); da quel momento
 vale solo il database e le variabili si possono togliere.
+
+Utente e password del pannello invece restano nel `.env` (ADMIN_USERNAME, ADMIN_PASSWORD).
 """
-import base64
 import hashlib
 import hmac
-import os
 import threading
 import time
+from functools import lru_cache
 
 from . import config, db
 
@@ -18,7 +19,6 @@ RETENTION_MAX = 36500
 # Gli in-out rinnovano quando mancano meno di 60 giorni: una durata più breve li farebbe
 # rinnovare di continuo
 CERT_DAYS_MIN, CERT_DAYS_MAX = 90, 3650
-PASSWORD_MIN = 10
 
 _lock = threading.Lock()
 _cache: dict[str, str] | None = None
@@ -50,14 +50,13 @@ def save(values: dict) -> None:
 
 def init_from_env() -> None:
     """Copia nel database i valori del `.env` che non ci sono ancora."""
+    # Una versione precedente salvava qui anche le credenziali del pannello
+    db.execute("DELETE FROM settings WHERE name IN ('admin_username', 'admin_password')")
     present = _all(fresh=True)
     values = {
         "retention_days": min(max(config.RETENTION_DAYS, 0), RETENTION_MAX),
         "client_cert_days": min(max(config.CLIENT_CERT_DAYS, CERT_DAYS_MIN), CERT_DAYS_MAX),
     }
-    if config.ADMIN_PASSWORD and "admin_password" not in present:
-        values["admin_username"] = config.ADMIN_USERNAME
-        values["admin_password"] = hash_password(config.ADMIN_PASSWORD)
     missing = {k: v for k, v in values.items() if k not in present}
     if missing:
         save(missing)
@@ -80,44 +79,17 @@ def retention_text() -> str:
 # ----------------------------------------------------------------------
 # Accesso al pannello
 # ----------------------------------------------------------------------
-def _scrypt(password: str, salt: bytes) -> bytes:
-    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
-
-
-def hash_password(password: str) -> str:
-    salt = os.urandom(16)
-    return "$".join(("scrypt", base64.b64encode(salt).decode(), base64.b64encode(_scrypt(password, salt)).decode()))
-
-
-def admin_username() -> str:
-    return _all().get("admin_username", "")
-
-
-def admin_configured() -> bool:
-    return "admin_password" in _all()
-
-
 def check_login(username: str, password: str) -> bool:
-    values = _all(fresh=True)
-    if "admin_password" not in values:
-        return False
-    _, salt, digest = values["admin_password"].split("$")
-    password_ok = hmac.compare_digest(_scrypt(password, base64.b64decode(salt)), base64.b64decode(digest))
-    return hmac.compare_digest(username.encode(), values["admin_username"].encode()) and password_ok
+    return bool(config.ADMIN_PASSWORD) and hmac.compare_digest(
+        username.encode(), config.ADMIN_USERNAME.encode()
+    ) & hmac.compare_digest(password.encode(), config.ADMIN_PASSWORD.encode())
 
 
-def set_admin(username: str, password: str | None) -> None:
-    values = {"admin_username": username}
-    if password is not None:
-        values["admin_password"] = hash_password(password)
-    save(values)
-
-
+@lru_cache(maxsize=1)
 def session_tag() -> str:
     """Cambia con utente o password: le sessioni aperte con le credenziali precedenti decadono."""
-    values = _all()
-    raw = f"{values.get('admin_username')}|{values.get('admin_password')}"
-    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+    raw = f"{config.ADMIN_USERNAME}|{config.ADMIN_PASSWORD}"
+    return hmac.new(db.session_key().encode(), raw.encode(), hashlib.sha256).hexdigest()[:16]
 
 
 def session_user(session) -> str | None:

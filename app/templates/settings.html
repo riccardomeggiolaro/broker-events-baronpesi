@@ -17,7 +17,6 @@
   </form>
 </section>
 {% else %}
-<div class="grid-2">
   <section class="card">
     <h2>Dati e certificati</h2>
     <form method="post" action="/settings/data" class="form">
@@ -30,19 +29,5 @@
       <button class="btn primary">Salva</button>
     </form>
   </section>
-
-  <section class="card">
-    <h2>Accesso al pannello</h2>
-    <form method="post" action="/settings/access" class="form">
-      <label>Utente<input name="username" value="{{ s.admin_username() }}" maxlength="64" autocomplete="username" required></label>
-      <label>Password attuale<input type="password" name="current" autocomplete="current-password" required></label>
-      <label>Nuova password<input type="password" name="password" minlength="{{ s.PASSWORD_MIN }}" autocomplete="new-password">
-        <span class="hint">Almeno {{ s.PASSWORD_MIN }} caratteri. Vuota = resta quella attuale.</span></label>
-      <label>Ripeti la nuova password<input type="password" name="repeat" autocomplete="new-password"></label>
-      <button class="btn primary">Cambia accesso</button>
-    </form>
-    <p class="muted small">Dopo la modifica gli altri browser collegati devono accedere di nuovo.</p>
-  </section>
-</div>
 {% endif %}
 {% endblock %}
