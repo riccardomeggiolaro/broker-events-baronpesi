@@ -10,7 +10,7 @@ all'altro, il tunnel trasporta solo byte.
     {"t":"ssh_data","id"} + byte               {"t":"ssh_data","id"} + byte
     {"t":"ssh_close","id"}                     {"t":"ssh_close","id"}
 
-Autenticazione: il broker ha una sua chiave SSH (nel database, creata
+Autenticazione: il broker ha una sua chiave SSH (in un file, creata
 al primo uso; la privata non lascia mai il broker). La chiave pubblica viaggia in
 `ssh_open`: l'in-out la installa da solo in authorized_keys dell'utente scelto
 sull'in-out, con il vincolo from="127.0.0.1" (vale solo attraverso il tunnel), e
@@ -25,24 +25,24 @@ collega solo al proprio 127.0.0.1.
 """
 import asyncio
 import threading
+from datetime import datetime, timezone
 
 import asyncssh
 
-from . import db
+from . import store
 from .tunnel import Tunnel
 
-SECRET_NAME = "ssh.key"
 OPEN_TIMEOUT = 20
 
 _key_lock = threading.Lock()
-# (chiave, data di creazione): letta dal database una volta sola. Terminale e rigenerazione
+# (chiave, data di creazione): letta dal file una volta sola. Terminale e rigenerazione
 # dal pannello girano nello stesso processo, quindi la copia in memoria è sempre aggiornata.
 _cached: tuple[asyncssh.SSHKey, str] | None = None
 
 
 def _load() -> tuple[asyncssh.SSHKey, str]:
-    row = db.secret_row(SECRET_NAME)
-    return asyncssh.import_private_key(row["value"]), row["updated_at"]
+    created = datetime.fromtimestamp(store.SSH_KEY.stat().st_mtime, timezone.utc)
+    return asyncssh.import_private_key(store.SSH_KEY.read_text()), created.isoformat(timespec="seconds")
 
 
 def _generate_pem() -> str:
@@ -54,8 +54,8 @@ def _current() -> tuple[asyncssh.SSHKey, str]:
     global _cached
     with _key_lock:
         if _cached is None:
-            if db.secret_row(SECRET_NAME) is None:
-                db.secret_add(SECRET_NAME, _generate_pem())
+            if not store.SSH_KEY.exists():
+                store.write_file(store.SSH_KEY, _generate_pem())
             _cached = _load()
         return _cached
 
@@ -69,7 +69,7 @@ def regenerate() -> None:
     """Nuova chiave del broker: ogni in-out sostituisce la vecchia alla prossima apertura del terminale."""
     global _cached
     with _key_lock:
-        db.secret_set(SECRET_NAME, _generate_pem())
+        store.write_file(store.SSH_KEY, _generate_pem())
         _cached = _load()
 
 

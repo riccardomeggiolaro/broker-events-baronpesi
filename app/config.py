@@ -31,7 +31,7 @@ DB_SSL_CA = os.environ.get("DB_SSL_CA", "").strip()
 # Connessioni massime al database per ogni processo (pannello, registrazione)
 DB_POOL_SIZE = max(2, _int("DB_POOL_SIZE", 10))
 
-# Chiave per firmare i cookie di sessione; vuota = generata e salvata nel database
+# Chiave per firmare i cookie di sessione; vuota = generata e salvata in /data/pki
 SECRET_KEY = os.environ.get("SECRET_KEY", "")
 
 # Nome host pubblico del broker: va nel certificato del server (SAN) e deve

@@ -45,7 +45,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import asyncssh
 
-from . import config, db, settings
+from . import config, db, settings, store
 from .ssh import SSHSessionError, TunnelSSH
 from .ssh_sessions import Recorder
 from .tunnel import Tunnel
@@ -78,7 +78,7 @@ PATHNAME_SUB = b"(window.__inoutPath?window.__inoutPath():location.pathname)"
 RE_COOKIE_PATH = re.compile(r"(;\s*path\s*=\s*)(/[^;]*)", re.IGNORECASE)
 
 tunnel = Tunnel()
-_signer = itsdangerous.TimestampSigner(str(db.session_key()))
+_signer = itsdangerous.TimestampSigner(str(store.session_key()))
 
 
 @asynccontextmanager

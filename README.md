@@ -18,7 +18,7 @@ Broker MQTT (Mosquitto) per ricevere le pesate dagli **in-out**, con un pannello
  browser (h2/http1.1)─┘  │      │                    subscriber "#" ──▶ MySQL (esterno)
                          │      └─ PROXY v2 ─▶ Caddy ──▶ 8080 pannello          │
                          │                  proxy remoto /<ID>/ ◀─▶ tunnel MQTT │
-                         └─────────── volume /data (solo allegati) ────────────┘
+                         └─────────── volume /data (chiavi, allegati) ─────────┘
 ```
 
 Su internet basta una porta: la **443**. Il container smista le connessioni TLS in base all'ALPN
@@ -47,7 +47,7 @@ Al primo avvio vengono creati automaticamente le tabelle, la CA, il certificato 
 
 ## Database esterno
 
-Dispositivi registrati, certificati, CA, chiavi, messaggi ed eventi stanno in un database MySQL
+Dispositivi registrati, messaggi, eventi e impostazioni stanno in un database MySQL
 (5.7.8 o successivo) o MariaDB (10.3 o successivo) fuori dal container. Il database deve esistere, le tabelle vengono create
 da sole:
 
@@ -59,11 +59,14 @@ GRANT ALL PRIVILEGES ON broker_events.* TO 'broker'@'%';
 
 Nel `.env`: `DATABASE_URL=mysql://broker:una-password-lunga@db.example.com:3306/broker_events`.
 
-- **Il database contiene la chiave privata della CA**: chi lo legge può creare certificati validi. Usa un utente
+- **CA, chiavi e certificati non stanno nel database** ma in file nel volume `/data` (cartella `pki`). Usa comunque un utente
   dedicato, non esporre la porta 3306 a internet e, se il traffico esce dalla rete locale, imposta `DB_SSL=verify`.
 - **Se il database non risponde** gli in-out restano collegati: i messaggi si fermano nella coda di Mosquitto e vengono
   archiviati quando il database torna. La coda tiene fino a 5000 messaggi o 1 GB: oltre, i nuovi vengono persi. Nel frattempo il pannello e le nuove registrazioni non funzionano.
 - **Un solo broker per database**: spegni il vecchio container prima di avviare quello nuovo.
+- **Versioni con chiavi e certificati nel database** (tabelle `secrets` e `certificates`): al primo avvio vengono copiati in
+  `/data/pki`, riletti per controllo e poi **eliminati dal database**. Gli in-out non se ne accorgono. Prima di aggiornare fai
+  un backup del database e controlla che `/data` sia un volume con nome: con un volume anonimo il broker non parte e non tocca nulla.
 - **Installazioni precedenti** (SQLite in `/data`): i dati non vengono importati. Viene creata una CA nuova e la vecchia
   cartella `pki` resta in `/data/pki.old-<data>`; gli in-out già registrati devono [passare alla nuova](#se-cambia-la-ca-del-broker).
 
@@ -71,8 +74,9 @@ Nel `.env`: `DATABASE_URL=mysql://broker:una-password-lunga@db.example.com:3306/
 
 1. Sul vecchio server ferma il container: `docker compose down` (senza `-v`).
 2. Sul nuovo server copia il progetto con lo stesso `.env` (stesso `DATABASE_URL` e stesso `BROKER_HOST`).
-3. Copia, se ti servono, foto, PDF, CSV e registrazioni SSH: `/data/attachments` e `/data/ssh-sessions`. Senza, lo storico
-   resta consultabile ma i file non si aprono.
+3. Copia **`/data/pki`** (CA, chiavi e certificati) prima del primo avvio: senza, il broker crea una CA nuova e gli in-out
+   devono registrarsi di nuovo. Copia anche, se ti servono, foto, PDF, CSV e registrazioni SSH: `/data/attachments` e
+   `/data/ssh-sessions`. Senza, lo storico resta consultabile ma i file non si aprono. I comandi sono in [Dati e backup](#dati-e-backup).
 4. Avvia con `docker compose up -d --build` e punta il DNS di `BROKER_HOST` al nuovo server.
 
 Gli in-out si ricollegano con il certificato che hanno già. Una richiesta *Nuovo certificato all'in-out* ancora in attesa
@@ -149,7 +153,7 @@ Nel pannello il dispositivo compare da solo con il **canale aperto**. L'in-out c
 
 ### Se cambia la CA del broker
 
-Se la CA va persa (database perso senza backup) il broker ne crea una nuova. Gli in-out aggiornati la recuperano da soli:
+Se la CA va persa (volume `/data` perso senza backup) il broker ne crea una nuova. Gli in-out aggiornati la recuperano da soli:
 
 1. il broker non è più riconosciuto dalla CA salvata;
 2. l'in-out chiede quella nuova a `https://BROKER_HOST/ca.crt` (porta 443) e la accetta **solo** se il certificato
@@ -209,7 +213,7 @@ browser ──wss://BROKER_HOST/__remote/ssh/<ID>──▶ proxy remoto (client 
 
 - **Un terminale per ogni in-out**: `https://BROKER_HOST/__remote/terminal/<ID>`. Se ne possono aprire più di uno, anche verso in-out diversi, in schede separate.
 - **SSH cifrato da un capo all'altro**: il proxy remoto fa da client SSH (asyncssh) e il tunnel trasporta solo i byte della connessione verso il sshd dell'in-out.
-- **Accesso con chiave, senza password**: il broker ha una sua chiave SSH (salvata nel database, creata al primo uso; la privata non viene mai inviata agli in-out). La chiave pubblica viaggia con ogni apertura del terminale: l'in-out la installa da solo in `authorized_keys` dell'utente scelto nelle sue impostazioni, con il vincolo `from="127.0.0.1,::1"`, cioè valida solo per le connessioni arrivate dal tunnel.
+- **Accesso con chiave, senza password**: il broker ha una sua chiave SSH (salvata in `/data/pki`, creata al primo uso; la privata non viene mai inviata agli in-out). La chiave pubblica viaggia con ogni apertura del terminale: l'in-out la installa da solo in `authorized_keys` dell'utente scelto nelle sue impostazioni, con il vincolo `from="127.0.0.1,::1"`, cioè valida solo per le connessioni arrivate dal tunnel.
 - **Sull'in-out** (pagina Broker MQTT): *Consenti il terminale SSH* (attivo di default; se lo disattivi la chiave viene tolta da `authorized_keys`) e *Utente SSH* (default `root`). Serve un in-out Linux con sshd attivo, che accetti le chiavi: per `root` serve `PermitRootLogin prohibit-password` (il default di Debian e Ubuntu) o `yes`.
 - **Accesso al terminale**: serve il login del pannello; il websocket accetta solo connessioni dalla pagina del terminale (controllo dell'`Origin`). Ogni apertura è registrata negli eventi del dispositivo con l'utente usato.
 - **Windows**: se OpenSSH Server manca, l'in-out ne avvia l'installazione alla prima apertura (serve che giri come amministratore) e chiede di riprovare dopo qualche minuto. La chiave va in `C:\ProgramData\ssh\administrators_authorized_keys` per gli amministratori, altrimenti in `%USERPROFILE%\.ssh\authorized_keys`. Con utente `root` (default) si usa l'utente con cui gira l'in-out.
@@ -218,7 +222,7 @@ browser ──wss://BROKER_HOST/__remote/ssh/<ID>──▶ proxy remoto (client 
 - **Inattività**: un terminale senza tasti premuti per `SSH_IDLE_MINUTES` minuti (default 30) viene chiuso.
 - **Chiave del broker**: nella pagina *Broker* c'è l'impronta e il pulsante *Rigenera chiave SSH*; ogni in-out sostituisce la vecchia alla prossima apertura.
 - **Stato della macchina**: nella pagina del dispositivo il riquadro *Macchina* mostra versione dell'in-out, sistema, uptime, CPU, memoria, disco e se il server SSH è pronto, letti dall'in-out attraverso il tunnel.
-- Si disattiva sul broker con `SSH_ENABLED=0`. Se la chiave manca nel database il broker ne crea una nuova e gli in-out la installano alla prossima apertura, sostituendo la vecchia.
+- Si disattiva sul broker con `SSH_ENABLED=0`. Se la chiave manca il broker ne crea una nuova e gli in-out la installano alla prossima apertura, sostituendo la vecchia.
 
 ## Canali, revoca e pesate in coda
 
@@ -239,7 +243,7 @@ Il pannello si iscrive a `#` con sessione persistente e QoS 1: se il pannello è
 | `DB_SSL` | `auto` | TLS verso il database: `auto` (se il server lo offre), `required`, `verify` (controlla il certificato), `off` |
 | `DB_SSL_CA` | — | Con `verify`: file PEM della CA del database, se non è pubblica |
 | `DB_POOL_SIZE` | `10` | Connessioni massime al database per processo (pannello e registrazione) |
-| `SECRET_KEY` | — | Firma dei cookie di sessione; vuota = generata e salvata nel database |
+| `SECRET_KEY` | — | Firma dei cookie di sessione; vuota = generata e salvata in `/data/pki` |
 | `MUX_PUBLIC_PORT` | `443` | Porta unica pubblicata (in-out e pannello, smistati per ALPN) |
 | `MUX_ENABLED` | `0` (`1` in `docker-compose.yml`) | Porta unica attiva |
 | `MUX_WEB_UPSTREAM` | `caddy:443` | Dove inoltrare il traffico dei browser |
@@ -275,29 +279,36 @@ cambiarli modifica il `.env` e ricrea il container: le sessioni aperte decadono.
 
 ## Dati e backup
 
-Nel **database esterno**: dispositivi, certificati, messaggi, eventi e, nella tabella `secrets`, la CA e le altre chiavi.
+Nel **database esterno**: dispositivi, messaggi, eventi e impostazioni.
 
 Nel volume `broker_data` (`/data` nel container):
 
 ```
+/data/pki/            CA, chiavi, certificati rilasciati e revoche (certs.sqlite3)
 /data/attachments/    foto, PDF e CSV delle pesate
 /data/ssh-sessions/   registrazioni delle sessioni del terminale
-/data/pki/            copie dei certificati per Mosquitto (riscritte a ogni avvio dal database)
 /data/mosquitto/      mosquitto.conf, acl, log (generati), messaggi in coda
 /data/local.sqlite3   stato temporaneo del container
 ```
 
-**Fai il backup del database**: senza, si perdono lo storico e la CA e tutti gli in-out devono registrarsi di nuovo (vedi [Se cambia la CA](#se-cambia-la-ca-del-broker)).
-Il backup contiene chiavi private: conservalo in un posto protetto.
+Servono **due backup**: il database (storico) e il volume (CA, chiavi e allegati). Se si perde `/data/pki` tutti gli in-out
+devono registrarsi di nuovo (vedi [Se cambia la CA](#se-cambia-la-ca-del-broker)). Il backup del volume contiene chiavi private:
+conservalo in un posto protetto. Se ne ripristini uno vecchio, revoca di nuovo i certificati revocati dopo quel backup.
 
 ```bash
 mysqldump --single-transaction -h db.example.com -u broker -p broker_events > broker-db.sql
 ```
 
-Per gli allegati:
+Volume:
 
 ```bash
-docker run --rm -v broker-events-baronpesi_broker_data:/data -v "$PWD":/backup debian tar czf /backup/broker-files.tgz -C / data/attachments data/ssh-sessions
+docker run --rm -v broker-events-baronpesi_broker_data:/data -v "$PWD":/backup debian tar czf /backup/broker-files.tgz -C / data/pki data/attachments data/ssh-sessions
+```
+
+Ripristino sul nuovo server, prima del primo avvio:
+
+```bash
+docker run --rm -v broker-events-baronpesi_broker_data:/data -v "$PWD":/backup debian tar xzf /backup/broker-files.tgz -C /
 ```
 
 ## Sviluppo
@@ -316,7 +327,8 @@ app/
   ssh.py       terminale SSH: chiave del broker e connessione SSH trasportata dal tunnel
   ssh_sessions.py  registrazioni delle sessioni del terminale
   static/xterm/  xterm.js 5.5.0 e addon-fit 0.10.0 (licenza MIT) per la pagina del terminale
-  db.py        database esterno MySQL/MariaDB: schema, connessioni, chiavi del broker
+  db.py        database esterno MySQL/MariaDB: schema e connessioni
+  store.py     chiavi, certificati rilasciati e revoche in file (/data/pki)
   settings.py  impostazioni modificabili dal pannello
   local.py     stato temporaneo del container (SQLite)
 docker/        entrypoint e supervisord (Mosquitto, pannello, registrazione e porta unica nello stesso container)

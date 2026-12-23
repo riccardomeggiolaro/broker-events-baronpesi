@@ -1,7 +1,7 @@
-"""Preparazione all'avvio del container: database, CA, certificati, configurazione di Mosquitto."""
+"""Preparazione all'avvio del container: database, chiavi, CA, certificati, configurazione di Mosquitto."""
 import sys
 
-from . import broker, db, local, settings
+from . import broker, db, local, settings, store
 
 
 def main() -> None:
@@ -10,10 +10,13 @@ def main() -> None:
     except (RuntimeError, db.Unavailable) as e:
         sys.exit(f"[bootstrap] avvio interrotto: {e}")
     db.init()
-    db.session_key()
     settings.init_from_env()
     local.init()
-    broker.bootstrap()
+    try:
+        store.bootstrap()
+        broker.bootstrap()
+    except RuntimeError as e:
+        sys.exit(f"[bootstrap] avvio interrotto: {e}")
     print("[bootstrap] configurazione pronta", flush=True)
 
 

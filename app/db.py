@@ -1,14 +1,13 @@
-"""Database esterno MySQL/MariaDB: dispositivi, certificati, chiavi, messaggi, allegati, eventi.
+"""Database esterno MySQL/MariaDB: dispositivi, messaggi, allegati, eventi, impostazioni.
 
-Qui sta tutto quello che serve per spostare il container su un altro server; i file
-degli allegati restano in ATTACH_DIR. I dati validi solo per il container in esecuzione
-(connessioni della porta unica, posizione nel log) stanno invece in `local.py`.
+Chiavi e certificati stanno in file (vedi store.py), come gli allegati in ATTACH_DIR.
+I dati validi solo per il container in esecuzione (connessioni della porta unica, posizione
+nel log) stanno invece in `local.py`.
 
 Le query usano `?` come segnaposto. Fuori da `tx()` ogni istruzione è confermata subito;
 dentro `tx()` tutte quelle dello stesso thread fanno parte della transazione.
 """
 import queue
-import secrets as _secrets
 import ssl
 import threading
 import time
@@ -39,18 +38,6 @@ SCHEMA = [
         created_at   VARCHAR(32) NOT NULL,
         last_seen_at VARCHAR(32),
         last_ip      VARCHAR(64)
-    ) {_TABLE}""",
-    # serial in esadecimale; pem = certificato emesso (la chiave privata resta sull'in-out)
-    f"""CREATE TABLE IF NOT EXISTS certificates (
-        serial      VARCHAR(64) NOT NULL PRIMARY KEY,
-        device_id   VARCHAR(64) NOT NULL,
-        pem         TEXT NOT NULL,
-        not_before  VARCHAR(32) NOT NULL,
-        not_after   VARCHAR(32) NOT NULL,
-        issued_at   VARCHAR(32) NOT NULL,
-        revoked_at  VARCHAR(32),
-        revoke_reason VARCHAR(255),
-        KEY ix_cert_device (device_id)
     ) {_TABLE}""",
     # message_id dell'in-out: deduplica dei messaggi QoS 1
     # body: JSON senza i contenuti base64 degli allegati
@@ -96,12 +83,6 @@ SCHEMA = [
     f"""CREATE TABLE IF NOT EXISTS settings (
         name        VARCHAR(64) NOT NULL PRIMARY KEY,
         value       TEXT NOT NULL
-    ) {_TABLE}""",
-    # Chiavi e certificati del broker (CA, server, pannello, SSH, firma dei cookie)
-    f"""CREATE TABLE IF NOT EXISTS secrets (
-        name        VARCHAR(64) NOT NULL PRIMARY KEY,
-        value       TEXT NOT NULL,
-        updated_at  VARCHAR(32) NOT NULL
     ) {_TABLE}""",
 ]
 
@@ -382,38 +363,3 @@ def size_bytes() -> int:
     row = q1("SELECT COALESCE(SUM(data_length + index_length), 0) AS s FROM information_schema.tables "
              "WHERE table_schema = DATABASE()")
     return int(row["s"])
-
-
-# ----------------------------------------------------------------------
-# Chiavi e certificati del broker
-# ----------------------------------------------------------------------
-def secret_row(name: str) -> dict | None:
-    return q1("SELECT value, updated_at FROM secrets WHERE name=?", name)
-
-
-def secret_get(name: str) -> str | None:
-    row = secret_row(name)
-    return row["value"] if row else None
-
-
-def secret_add(name: str, value: str) -> None:
-    """Salva un valore nuovo; errore se esiste già (non si sovrascrive mai la CA)."""
-    execute("INSERT INTO secrets(name, value, updated_at) VALUES(?, ?, ?)", (name, value, now()))
-
-
-def secret_set(name: str, value: str) -> None:
-    ts = now()
-    execute(
-        "INSERT INTO secrets(name, value, updated_at) VALUES(?, ?, ?) "
-        "ON DUPLICATE KEY UPDATE value=?, updated_at=?",
-        (name, value, ts, value, ts),
-    )
-
-
-def session_key() -> str:
-    """Chiave per firmare i cookie di sessione: da SECRET_KEY o generata e salvata nel database."""
-    if config.SECRET_KEY:
-        return config.SECRET_KEY
-    execute("INSERT IGNORE INTO secrets(name, value, updated_at) VALUES('session.key', ?, ?)",
-            (_secrets.token_urlsafe(48), now()))
-    return secret_get("session.key")
