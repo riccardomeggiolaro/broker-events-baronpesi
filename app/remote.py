@@ -29,6 +29,7 @@ import gzip
 import html
 import json
 import re
+import time
 from base64 import b64decode
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -77,7 +78,7 @@ PATHNAME_SUB = b"(window.__inoutPath?window.__inoutPath():location.pathname)"
 RE_COOKIE_PATH = re.compile(r"(;\s*path\s*=\s*)(/[^;]*)", re.IGNORECASE)
 
 tunnel = Tunnel()
-_signer = itsdangerous.TimestampSigner(str(config.secret_key()))
+_signer = itsdangerous.TimestampSigner(str(db.session_key()))
 
 
 @asynccontextmanager
@@ -108,10 +109,29 @@ def _logged_in(conn) -> bool:
     return _panel_user(conn) is not None
 
 
+_devices: dict[str, dict] = {}
+_devices_until = 0.0
+DEVICES_TTL = 2
+
+
+def _device_table() -> dict[str, dict]:
+    """In-out registrati, riletti al massimo ogni DEVICES_TTL secondi: serve più volte per ogni
+    richiesta e il database è in rete. Se non risponde vale l'ultimo elenco letto."""
+    global _devices, _devices_until
+    now = time.monotonic()
+    if now >= _devices_until:
+        try:
+            _devices = {r["id"]: r for r in db.q("SELECT id, name, channel_open FROM devices")}
+        except db.Unavailable as e:
+            print(f"[remote] {e}", flush=True)
+        _devices_until = time.monotonic() + DEVICES_TTL
+    return _devices
+
+
 def _device_by_id(device_id: str) -> dict | None:
     if not config.REMOTE_ENABLED or not device_id or not config.DEVICE_ID_RE.match(device_id):
         return None
-    row = db.q1("SELECT id, name, channel_open FROM devices WHERE id=?", device_id)
+    row = _device_table().get(device_id)
     return dict(row) if row else None
 
 

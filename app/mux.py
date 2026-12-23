@@ -13,7 +13,7 @@ Così mTLS, CRL e fiducia nella CA interna restano invariati.
 IP reale: Mosquitto e la registrazione vedono la connessione arrivare da
 127.0.0.1:<porta>. Prima di collegarsi il mux annota nel DB porta locale -> IP
 del client; il lettore del log di Mosquitto e la registrazione lo recuperano
-con `db.real_ip`. Verso Caddy l'IP viaggia nel PROXY protocol.
+con `local.real_ip`. Verso Caddy l'IP viaggia nel PROXY protocol.
 """
 import asyncio
 import ipaddress
@@ -21,7 +21,7 @@ import socket
 import struct
 import sys
 
-from . import config, db
+from . import config, local
 
 HANDSHAKE_TIMEOUT = 10        # secondi per ricevere il ClientHello
 MAX_HELLO = 64 * 1024         # dimensione massima accettata del ClientHello
@@ -135,7 +135,7 @@ async def _open_local(port: int, client_ip: str):
     try:
         sock.setblocking(False)
         sock.bind(("127.0.0.1", 0))
-        await asyncio.to_thread(db.mux_record, sock.getsockname()[1], client_ip)
+        await asyncio.to_thread(local.mux_record, sock.getsockname()[1], client_ip)
         await asyncio.get_running_loop().sock_connect(sock, ("127.0.0.1", port))
     except BaseException:
         sock.close()
@@ -229,9 +229,9 @@ class Mux:
 async def _prune_loop() -> None:
     while True:
         try:
-            await asyncio.to_thread(db.mux_prune)
+            await asyncio.to_thread(local.mux_prune)
         except Exception as e:
-            print(f"[mux] pulizia DB: {e}", flush=True)
+            print(f"[mux] pulizia dello stato locale: {e}", flush=True)
         await asyncio.sleep(3600)
 
 
@@ -255,7 +255,7 @@ def main() -> None:
     if not config.MUX_ENABLED:
         print("[mux] porta unica disattivata (MUX_ENABLED=0)", flush=True)
         sys.exit(0)
-    db.init()
+    local.init()
     asyncio.run(serve())
 
 
