@@ -1,9 +1,17 @@
-"""Preparazione all'avvio del container: DB, CA, certificati, configurazione di Mosquitto."""
-from . import broker, db
+"""Preparazione all'avvio del container: database, CA, certificati, configurazione di Mosquitto."""
+import sys
+
+from . import broker, db, local
 
 
 def main() -> None:
+    try:
+        db.wait_ready()
+    except (RuntimeError, db.Unavailable) as e:
+        sys.exit(f"[bootstrap] avvio interrotto: {e}")
     db.init()
+    db.session_key()
+    local.init()
     broker.bootstrap()
     print("[bootstrap] configurazione pronta", flush=True)
 

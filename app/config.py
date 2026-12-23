@@ -1,7 +1,6 @@
 """Configurazione letta dalle variabili d'ambiente."""
 import os
 import re
-import secrets
 from pathlib import Path
 
 
@@ -14,15 +13,26 @@ def _int(name: str, default: int) -> int:
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 PKI_DIR = DATA_DIR / "pki"
-ISSUED_DIR = PKI_DIR / "issued"
 MOSQ_DIR = DATA_DIR / "mosquitto"
 ATTACH_DIR = DATA_DIR / "attachments"
-DB_PATH = DATA_DIR / "broker.sqlite3"
+LOCAL_DB_PATH = DATA_DIR / "local.sqlite3"
 
 MOSQ_CONF = MOSQ_DIR / "mosquitto.conf"
 MOSQ_ACL = MOSQ_DIR / "acl"
 MOSQ_PID = MOSQ_DIR / "mosquitto.pid"
 MOSQ_LOG = MOSQ_DIR / "mosquitto.log"
+
+# Database esterno MySQL/MariaDB (app/db.py): mysql://utente:password@host:3306/nome
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+# auto = TLS se il server lo offre, required = sempre TLS, verify = TLS e certificato
+# del server verificato (con DB_SSL_CA o le CA di sistema), off = senza TLS
+DB_SSL = os.environ.get("DB_SSL", "").strip().lower() or "auto"
+DB_SSL_CA = os.environ.get("DB_SSL_CA", "").strip()
+# Connessioni massime al database per ogni processo (pannello, registrazione)
+DB_POOL_SIZE = max(2, _int("DB_POOL_SIZE", 10))
+
+# Chiave per firmare i cookie di sessione; vuota = generata e salvata nel database
+SECRET_KEY = os.environ.get("SECRET_KEY", "")
 
 # Nome host pubblico del broker: va nel certificato del server (SAN) e deve
 # coincidere con l'host impostato negli in-out.
@@ -51,7 +61,7 @@ ENROLL_PUBLIC_PORT = _int("ENROLL_PUBLIC_PORT", 8884)
 #   "mqtt"              -> Mosquitto (8883), mTLS invariato
 #   "baronpesi-enroll"  -> registrazione (8884), CA interna invariata
 #   altro (browser)     -> pannello via Caddy (Let's Encrypt), con PROXY protocol
-# L'IP reale degli in-out viene annotato nel DB (porta locale -> IP) e recuperato
+# L'IP reale degli in-out viene annotato in app/local.py (porta locale -> IP) e recuperato
 # da log di Mosquitto e registrazione.
 MUX_ENABLED = os.environ.get("MUX_ENABLED", "0") == "1"
 MUX_INTERNAL_PORT = _int("MUX_INTERNAL_PORT", 8443)
@@ -91,9 +101,8 @@ REMOTE_MAX_BYTES = min(32, MAX_MESSAGE_MB) * 1024 * 1024
 
 
 # Terminale SSH verso gli in-out dal pannello (attraverso lo stesso tunnel MQTT).
-# La chiave SSH del broker viene creata al primo uso in DATA_DIR/ssh.
+# La chiave SSH del broker viene creata al primo uso e salvata nel database.
 SSH_ENABLED = os.environ.get("SSH_ENABLED", "1") == "1"
-SSH_DIR = DATA_DIR / "ssh"
 # Registrazione delle sessioni del terminale (tutto quello che compare a schermo, comandi compresi)
 SSH_RECORD = os.environ.get("SSH_RECORD", "1") == "1"
 SSH_RECORD_DIR = DATA_DIR / "ssh-sessions"
@@ -114,18 +123,3 @@ def is_tunnel_topic(topic: str) -> bool:
 
 # ID dispositivo = CN del certificato = client ID = topic
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
-
-
-def secret_key() -> str:
-    """Chiave per firmare i cookie di sessione: da env o generata e salvata."""
-    key = os.environ.get("SECRET_KEY")
-    if key:
-        return key
-    path = DATA_DIR / "secret_key"
-    if path.exists():
-        return path.read_text().strip()
-    key = secrets.token_urlsafe(48)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(key)
-    path.chmod(0o600)
-    return key

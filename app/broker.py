@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import config, db, pki
+from . import config, db, local, pki
 
 LOG_MAX_BYTES = 10 * 1024 * 1024
 
@@ -263,7 +263,7 @@ def _real_ip(m: re.Match) -> str:
     """IP del client: per le connessioni arrivate dalla porta unica (127.0.0.1) quello annotato dal mux."""
     try:
         at = datetime.strptime(m["ts"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
-        return db.real_ip(m["ip"], int(m["port"]), at)
+        return local.real_ip(m["ip"], int(m["port"]), at)
     except Exception:
         return m["ip"]
 
@@ -303,7 +303,7 @@ class Presence:
             if kind == "connect" and device_id:
                 db.conn().execute(
                     "UPDATE devices SET last_seen_at=?, last_ip=? WHERE id=?",
-                    (ts, detail.removeprefix("da ").split(" ")[0], device_id),
+                    (ts, detail.removeprefix("da ").split(" ")[0][:64], device_id),
                 )
             elif kind == "disconnect" and device_id:
                 db.conn().execute("UPDATE devices SET last_seen_at=? WHERE id=?", (ts, device_id))
@@ -361,8 +361,8 @@ class Presence:
     # ------------------------------------------------------------------
     def run(self) -> None:
         """Segue il file di log (come `tail -F`), ruotandolo quando supera LOG_MAX_BYTES."""
-        saved_inode = db.kv_get("log_inode")
-        saved_offset = int(db.kv_get("log_offset", "0") or 0)
+        saved_inode = local.kv_get("log_inode")
+        saved_offset = int(local.kv_get("log_offset", "0") or 0)
         f = None
         inode = None
         last_save = 0.0
@@ -386,8 +386,8 @@ class Presence:
             # Fine file: salva la posizione, controlla rotazione/troncamento
             now = time.monotonic()
             if now - last_save > 2:
-                db.kv_set("log_inode", inode)
-                db.kv_set("log_offset", f.tell())
+                local.kv_set("log_inode", inode)
+                local.kv_set("log_offset", f.tell())
                 saved_inode, saved_offset = inode, f.tell()
                 last_save = now
             try:

@@ -10,7 +10,7 @@ all'altro, il tunnel trasporta solo byte.
     {"t":"ssh_data","id"} + byte               {"t":"ssh_data","id"} + byte
     {"t":"ssh_close","id"}                     {"t":"ssh_close","id"}
 
-Autenticazione: il broker ha una sua chiave SSH (`DATA_DIR/ssh/id_ed25519`, creata
+Autenticazione: il broker ha una sua chiave SSH (nel database, creata
 al primo uso; la privata non lascia mai il broker). La chiave pubblica viaggia in
 `ssh_open`: l'in-out la installa da solo in authorized_keys dell'utente scelto
 sull'in-out, con il vincolo from="127.0.0.1" (vale solo attraverso il tunnel), e
@@ -24,59 +24,53 @@ client dell'in-out (mTLS su Mosquitto, un solo dispositivo per topic) e l'in-out
 collega solo al proprio 127.0.0.1.
 """
 import asyncio
-import os
-from datetime import datetime, timezone
 import threading
 
 import asyncssh
 
-from . import config
+from . import db
 from .tunnel import Tunnel
 
-KEY_PATH = config.SSH_DIR / "id_ed25519"
+SECRET_NAME = "ssh.key"
 OPEN_TIMEOUT = 20
 
 _key_lock = threading.Lock()
-_key: asyncssh.SSHKey | None = None
-_key_mtime: float | None = None
+# (chiave, data di creazione): letta dal database una volta sola. Terminale e rigenerazione
+# dal pannello girano nello stesso processo, quindi la copia in memoria è sempre aggiornata.
+_cached: tuple[asyncssh.SSHKey, str] | None = None
 
 
-def _generate() -> asyncssh.SSHKey:
-    config.SSH_DIR.mkdir(parents=True, exist_ok=True)
-    os.chmod(config.SSH_DIR, 0o700)
+def _load() -> tuple[asyncssh.SSHKey, str]:
+    row = db.secret_row(SECRET_NAME)
+    return asyncssh.import_private_key(row["value"]), row["updated_at"]
+
+
+def _generate_pem() -> str:
     key = asyncssh.generate_private_key("ssh-ed25519", comment="in-out-remote-broker")
-    tmp = KEY_PATH.with_name(KEY_PATH.name + ".tmp")
-    key.write_private_key(str(tmp))
-    os.chmod(tmp, 0o600)
-    tmp.replace(KEY_PATH)
-    (config.SSH_DIR / "id_ed25519.pub").write_bytes(key.export_public_key())
-    return key
+    return key.export_private_key().decode()
+
+
+def _current() -> tuple[asyncssh.SSHKey, str]:
+    global _cached
+    with _key_lock:
+        if _cached is None:
+            if db.secret_row(SECRET_NAME) is None:
+                db.secret_add(SECRET_NAME, _generate_pem())
+            _cached = _load()
+        return _cached
 
 
 def private_key() -> asyncssh.SSHKey:
-    """Chiave SSH del broker: letta dal volume dati (e riletta se il pannello la rigenera)
-    o generata al primo uso."""
-    global _key, _key_mtime
-    with _key_lock:
-        try:
-            mtime = KEY_PATH.stat().st_mtime
-        except FileNotFoundError:
-            mtime = None
-        if mtime is None:
-            _key = _generate()
-            _key_mtime = KEY_PATH.stat().st_mtime
-        elif _key is None or mtime != _key_mtime:
-            _key = asyncssh.read_private_key(str(KEY_PATH))
-            _key_mtime = mtime
-        return _key
+    """Chiave SSH del broker, generata al primo uso."""
+    return _current()[0]
 
 
 def regenerate() -> None:
     """Nuova chiave del broker: ogni in-out sostituisce la vecchia alla prossima apertura del terminale."""
-    global _key, _key_mtime
+    global _cached
     with _key_lock:
-        _key = _generate()
-        _key_mtime = KEY_PATH.stat().st_mtime
+        db.secret_set(SECRET_NAME, _generate_pem())
+        _cached = _load()
 
 
 def public_key() -> str:
@@ -88,11 +82,8 @@ def fingerprint() -> str:
     return private_key().get_fingerprint("sha256")
 
 
-def key_created_at() -> datetime | None:
-    try:
-        return datetime.fromtimestamp(KEY_PATH.stat().st_mtime, timezone.utc)
-    except FileNotFoundError:
-        return None
+def key_created_at() -> str:
+    return _current()[1]
 
 
 class SSHSessionError(Exception):

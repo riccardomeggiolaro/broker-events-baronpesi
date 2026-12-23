@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import broker, config, db, ingest, pki, ssh, ssh_sessions
+from . import broker, config, db, ingest, local, pki, ssh, ssh_sessions
 
 BASE = Path(__file__).parent
 DEVICE_ID_RE = config.DEVICE_ID_RE
@@ -55,11 +55,14 @@ hub = Hub()
 # processo (registrazione automatica sulla 8884) o da un altro amministratore.
 FINGERPRINT_SQL = """
 SELECT (SELECT COALESCE(MAX(id), 0) FROM events) AS ev,
-       (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) FROM messages) AS msg,
-       (SELECT COUNT(*) || ':' || COUNT(revoked_at) FROM certificates) AS crt,
-       (SELECT COALESCE(group_concat(id || '|' || channel_open || '|' || COALESCE(name, '') || '|'
-                 || COALESCE(notes, '') || '|' || COALESCE(renew_requested_at, ''), char(10)), '')
-          FROM devices) AS dev
+       (SELECT COALESCE(MAX(id), 0) FROM messages) AS msg,
+       (SELECT COUNT(*) FROM messages) AS msg_n,
+       (SELECT COUNT(*) FROM certificates) AS crt,
+       (SELECT COUNT(revoked_at) FROM certificates) AS crt_rev,
+       (SELECT COUNT(*) FROM devices) AS dev,
+       (SELECT COALESCE(BIT_XOR(CRC32(CONCAT_WS('|', id, channel_open, name, notes,
+                                                COALESCE(renew_requested_at, '')))), 0)
+          FROM devices) AS dev_crc
 """
 
 
@@ -67,14 +70,18 @@ def watch_changes(stop: threading.Event, interval: float = 1.0) -> None:
     """Avvisa le pagine aperte quando i dati cambiano, così si aggiornano senza ricaricare."""
     last = None
     while not stop.wait(interval):
+        if not hub.clients:
+            continue  # nessuna pagina aperta: niente query al database
         try:
-            row = tuple(db.q1(FINGERPRINT_SQL))
-        except Exception as e:  # DB occupato o in migrazione: si riprova al giro dopo
+            row = tuple(db.q1(FINGERPRINT_SQL).values())
+        except Exception as e:  # database non raggiungibile: si riprova al giro dopo
             print(f"[watch] {e}", flush=True)
             continue
         if last is not None and row != last:
             hub.publish({"type": "refresh"})
         last = row
+
+
 presence = broker.Presence(on_event=hub.publish)
 broker.presence_ref = presence
 ingestor = ingest.Ingest(on_message=hub.publish)
@@ -83,7 +90,7 @@ stop_event = threading.Event()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db.init()
+    local.init()
     hub.loop = asyncio.get_running_loop()
     threading.Thread(target=presence.run, name="presence", daemon=True).start()
     threading.Thread(target=ingest.purge_loop, args=(stop_event,), name="purge", daemon=True).start()
@@ -98,6 +105,16 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
+
+
+@app.exception_handler(db.Unavailable)
+def database_unavailable(request: Request, exc: db.Unavailable):
+    print(f"[web] {exc}", flush=True)
+    text = "Database non raggiungibile: riprova tra poco. Gli in-out restano collegati e le pesate in coda nel broker."
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"detail": text}, status_code=503)
+    return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>Database non raggiungibile</title><p>{text}</p>",
+                        status_code=503)
 
 
 # ----------------------------------------------------------------------
@@ -200,7 +217,7 @@ async def require_login(request: Request, call_next):
 # Aggiunto dopo il controllo di login così da esserne lo strato esterno (la sessione è già decodificata)
 app.add_middleware(
     SessionMiddleware,
-    secret_key=config.secret_key(),
+    secret_key=db.session_key(),
     session_cookie="broker_session",
     max_age=12 * 3600,
     same_site="strict",
@@ -258,12 +275,12 @@ def healthz():
 def _devices_with_state() -> list[dict]:
     online = presence.snapshot()
     rows = db.q(
-        """SELECT d.*,
+        f"""SELECT d.*,
                   (SELECT COUNT(*) FROM messages m WHERE m.device_id=d.id) AS msg_count,
                   (SELECT MAX(received_at) FROM messages m WHERE m.device_id=d.id) AS last_msg_at,
                   (SELECT not_after FROM certificates c WHERE c.device_id=d.id AND c.revoked_at IS NULL
                      ORDER BY issued_at DESC LIMIT 1) AS cert_until
-           FROM devices d ORDER BY d.name COLLATE NOCASE, d.id"""
+           FROM devices d ORDER BY d.name {db.NOCASE}, d.id"""
     )
     out = []
     for r in rows:
@@ -284,19 +301,15 @@ def _status() -> dict:
         {"id": k, **v} for k, v in online.items() if k not in known and k != config.MONITOR_ID
     ]
     att = db.q1("SELECT COALESCE(SUM(size),0) AS s FROM attachments")["s"]
-    try:
-        db_size = config.DB_PATH.stat().st_size
-    except FileNotFoundError:
-        db_size = 0
     return {
         "broker_running": broker.is_running(),
         "ingest_connected": ingestor.connected,
-        "ingest_error": ingestor.last_error,
+        "ingest_error": ingestor.db_error or ingestor.last_error,
         "devices": len(devices),
         "devices_online": sum(1 for d in devices if d["online"]),
         "messages_24h": db.q1("SELECT COUNT(*) AS n FROM messages WHERE received_at >= ?", since)["n"],
         "messages_total": db.q1("SELECT COUNT(*) AS n FROM messages")["n"],
-        "storage": att + db_size,
+        "storage": int(att) + db.size_bytes(),
         "unknown_online": unknown,
     }
 
@@ -386,7 +399,7 @@ def download_ssh_session(device_id: str, name: str):
 @app.post("/devices/{device_id}/edit")
 def edit_device(request: Request, device_id: str, name: str = Form(""), notes: str = Form("")):
     _get_device(device_id)
-    db.conn().execute("UPDATE devices SET name=?, notes=? WHERE id=?", (name.strip(), notes.strip(), device_id))
+    db.conn().execute("UPDATE devices SET name=?, notes=? WHERE id=?", (name.strip()[:255], notes.strip()[:10000], device_id))
     flash(request, "Dati salvati.")
     return redirect(f"/devices/{device_id}")
 
@@ -495,8 +508,9 @@ def messages_page(request: Request, device: str = "", event_type: str = "", date
         where.append("m.received_at < ?")
         args.append(v)
     if q:
-        where.append("(m.body LIKE ? OR m.message_id = ? OR m.weigher_name LIKE ? OR m.instance_name LIKE ?)")
-        like = f"%{q}%"
+        where.append(f"(m.body {db.NOCASE} LIKE ? OR m.message_id = ? OR m.weigher_name {db.NOCASE} LIKE ? "
+                     f"OR m.instance_name {db.NOCASE} LIKE ?)")
+        like = "%" + q.replace("\\", "\\\\") + "%"  # in MySQL la barra rovesciata è il carattere di escape
         args += [like, q, like, like]
     sql_where = ("WHERE " + " AND ".join(where)) if where else ""
     total = db.q1(f"SELECT COUNT(*) AS n FROM messages m {sql_where}", *args)["n"]

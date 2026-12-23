@@ -37,7 +37,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from . import broker, config, db, pki
+from . import broker, config, db, local, pki
 
 MAX_CSR_BYTES = 8 * 1024
 RATE_WINDOW = 60
@@ -68,7 +68,7 @@ def _client_ip(request: Request) -> str:
     if not request.client:
         return "?"
     # Dalla porta unica la connessione arriva da 127.0.0.1: IP reale annotato dal mux
-    return db.real_ip(request.client.host, request.client.port)
+    return local.real_ip(request.client.host, request.client.port)
 
 
 def _rate_limited(ip: str) -> bool:
@@ -86,6 +86,12 @@ def _valid_key(public_key) -> bool:
     if isinstance(public_key, rsa.RSAPublicKey):
         return public_key.key_size >= 2048
     return False
+
+
+@app.exception_handler(db.Unavailable)
+def database_unavailable(request: Request, exc: db.Unavailable):
+    print(f"[enroll] {exc}", flush=True)
+    return _error(503, "unavailable", "Broker temporaneamente non disponibile, riprova tra poco")
 
 
 @app.get("/healthz")
@@ -134,13 +140,13 @@ def enroll(body: EnrollRequest, request: Request):
     hostname = body.hostname.strip()[:100]
 
     with _enroll_lock, db.tx() as c:
-        device = c.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+        device = c.execute("SELECT * FROM devices WHERE id=? FOR UPDATE", (device_id,)).fetchone()
         if device and not device["channel_open"]:
             db.add_event("denied", device_id, f"registrazione rifiutata da {ip}: canale chiuso")
             return _error(403, "channel_closed", "Canale chiuso sul broker: il dispositivo è bloccato")
 
         certs = c.execute("SELECT * FROM certificates WHERE device_id=?", (device_id,)).fetchall()
-        same_key = [r for r in certs if pki.issued_public_key(r["serial"]) == key_der]
+        same_key = [r for r in certs if pki.issued_public_key(r["pem"]) == key_der]
         if any(r["revoked_at"] and r["revoke_reason"] != RENEWED for r in same_key):
             db.add_event("denied", device_id, f"registrazione rifiutata da {ip}: chiave di un certificato revocato")
             return _error(403, "key_revoked", "Questa chiave appartiene a un certificato revocato: generane una nuova")
@@ -200,7 +206,7 @@ def enroll(body: EnrollRequest, request: Request):
 
 def _mqtt_endpoint(request: Request) -> dict:
     """Dove collegarsi via MQTT: sulla porta unica (con ALPN) se la registrazione è arrivata da lì."""
-    via_mux = request.client is not None and request.client.host in db.LOOPBACK and config.MUX_ENABLED
+    via_mux = request.client is not None and request.client.host in local.LOOPBACK and config.MUX_ENABLED
     if via_mux:
         return {"mqtt_port": config.MUX_PUBLIC_PORT, "mqtt_alpn": config.ALPN_MQTT}
     return {"mqtt_port": config.BROKER_PUBLIC_PORT}

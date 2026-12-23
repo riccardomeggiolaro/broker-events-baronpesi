@@ -3,9 +3,13 @@
 Usa una sessione persistente (clean_session=False) e QoS 1: se il pannello è
 fermo, Mosquitto tiene in coda i messaggi e li consegna alla riconnessione.
 I duplicati (possibili con QoS 1) vengono scartati grazie al message_id.
+
+Un messaggio viene confermato a Mosquitto solo dopo averlo archiviato: se il database
+esterno non risponde si aspetta e si riprova, e intanto gli altri restano in coda nel broker.
 """
 import base64
 import binascii
+import hashlib
 import json
 import re
 import shutil
@@ -21,6 +25,10 @@ from . import config, db, pki
 KIND_EXT = {"image": ".png", "pdf": ".pdf", "csv": ".csv"}
 SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 MAX_TEXT_BODY = 256 * 1024
+MAX_MESSAGE_ID = 255
+DB_RETRY_SECONDS = 5
+# Tentativi per un messaggio che fa cadere la connessione mentre il database funziona
+MAX_LOST_ATTEMPTS = 3
 
 
 def _safe_name(name: str, fallback: str) -> str:
@@ -39,7 +47,9 @@ class Ingest:
         self.connected = False
         self.last_error: str | None = None
         self.received = 0
+        self.db_error: str | None = None
         self.client: mqtt.Client | None = None
+        self._stop = threading.Event()
 
     # ------------------------------------------------------------------
     def start(self) -> None:
@@ -47,6 +57,7 @@ class Ingest:
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
             client_id=config.MONITOR_ID,
             clean_session=False,
+            manual_ack=True,
         )
         client.tls_set(
             ca_certs=str(pki.CA_CRT),
@@ -63,6 +74,7 @@ class Ingest:
         self.client = client
 
     def stop(self) -> None:
+        self._stop.set()
         if self.client:
             self.client.disconnect()
             self.client.loop_stop()
@@ -83,18 +95,45 @@ class Ingest:
 
     def _on_message(self, client, userdata, msg: mqtt.MQTTMessage):
         try:
-            summary = self.store(msg.topic, msg.payload)
+            summary = self._store_when_ready(msg.topic, msg.payload)
             self.received += 1
             if summary and self.on_message:
                 self.on_message(summary)
+        except db.Unavailable as e:
+            if self._stop.is_set():
+                return  # non confermato: Mosquitto lo riconsegna al prossimo avvio
+            self._store_failed(msg.topic, e)
         except Exception as e:
-            # Il messaggio è comunque confermato al broker: lo si segnala nel registro eventi
-            self.last_error = f"errore archiviando un messaggio su {msg.topic}: {e}"
-            print(f"[ingest] {self.last_error}", flush=True)
+            self._store_failed(msg.topic, e)
+        client.ack(msg.mid, msg.qos)
+
+    def _store_when_ready(self, topic: str, payload: bytes) -> dict | None:
+        """Archivia il messaggio, aspettando finché il database non è disponibile."""
+        lost = 0
+        while True:
             try:
-                db.add_event("admin", msg.topic.split("/")[0], self.last_error)
-            except Exception:
-                pass
+                summary = self.store(topic, payload)
+                self.db_error = None
+                return summary
+            except db.Unavailable as e:
+                if e.lost and db.ping():
+                    lost += 1
+                    if lost >= MAX_LOST_ATTEMPTS:
+                        raise
+                if self.db_error is None:
+                    print(f"[ingest] {e}: i messaggi restano in coda nel broker", flush=True)
+                self.db_error = str(e)
+                if self._stop.wait(DB_RETRY_SECONDS):
+                    raise
+
+    def _store_failed(self, topic: str, e: Exception) -> None:
+        # Il messaggio è comunque confermato al broker: lo si segnala nel registro eventi
+        self.last_error = f"errore archiviando un messaggio su {topic}: {e}"
+        print(f"[ingest] {self.last_error}", flush=True)
+        try:
+            db.add_event("admin", topic.split("/")[0], self.last_error)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     def store(self, topic: str, payload: bytes) -> dict | None:
@@ -123,6 +162,8 @@ class Ingest:
                 ]
             body = json.dumps(body_obj, ensure_ascii=False)
             message_id = str(data.get("message_id") or "") or None
+            if message_id and len(message_id) > MAX_MESSAGE_ID:
+                message_id = hashlib.sha256(message_id.encode()).hexdigest()
         elif is_json:
             body = json.dumps(data, ensure_ascii=False)
             message_id = None
@@ -132,17 +173,20 @@ class Ingest:
 
         meta = data if isinstance(data, dict) else {}
         with db.tx() as c:
-            cur = c.execute(
-                """INSERT OR IGNORE INTO messages
-                   (device_id, topic, received_at, message_id, event_type, instance_name, weigher_name, size, is_json, body)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    device_id, topic, received_at, message_id,
-                    _str(meta.get("event_type")), _str(meta.get("instance_name")), _str(meta.get("weigher_name")),
-                    size, 1 if is_json else 0, body,
-                ),
-            )
-            if cur.rowcount == 0:
+            try:
+                cur = c.execute(
+                    """INSERT INTO messages
+                       (device_id, topic, received_at, message_id, event_type, instance_name, weigher_name, size, is_json, body)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        device_id, topic, received_at, message_id,
+                        _str(meta.get("event_type")), _str(meta.get("instance_name")), _str(meta.get("weigher_name")),
+                        size, 1 if is_json else 0, body,
+                    ),
+                )
+            except db.DuplicateError as e:
+                if e.args[0] != db.DUPLICATE_KEY:
+                    raise
                 return None  # duplicato (stesso message_id)
             row_id = cur.lastrowid
             rel_dir = message_dir(device_id, received_at, row_id)
@@ -158,7 +202,7 @@ class Ingest:
                     content = base64.b64decode(f["data"], validate=False)
                 except (binascii.Error, ValueError):
                     continue
-                ctype = f.get("content_type") or "application/octet-stream"
+                ctype = str(f.get("content_type") or "application/octet-stream")[:255]
                 saved.append(self._save(abs_dir, rel_dir, f"{i + 1:02d}-{name}", content, kind, ctype))
             for a in saved:
                 c.execute(
