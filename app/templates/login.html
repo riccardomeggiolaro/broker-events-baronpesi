@@ -7,7 +7,7 @@
   <h1>Broker MQTT</h1>
   <p class="muted">Pannello di gestione di {{ broker_host }}</p>
   {% if not configured %}
-    <div class="flash error">Password non ancora impostata: metti <code>ADMIN_PASSWORD</code> nel file <code>.env</code> e riavvia il container.</div>
+    <div class="flash error">Password non impostata: metti <code>ADMIN_PASSWORD</code> nel file <code>.env</code> e riavvia il container.</div>
   {% endif %}
   <label>Utente<input name="username" autocomplete="username" required autofocus></label>
   <label>Password<input name="password" type="password" autocomplete="current-password" required></label>

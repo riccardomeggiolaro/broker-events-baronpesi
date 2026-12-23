@@ -41,9 +41,10 @@ BROKER_HOST = os.environ.get("BROKER_HOST", "localhost").strip()
 BROKER_PUBLIC_PORT = _int("BROKER_PUBLIC_PORT", 8883)
 BROKER_INTERNAL_PORT = 8883
 
-# Valori iniziali: al primo avvio passano nel database (app/settings.py), poi vale quello
+# Accesso al pannello
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+# Valori iniziali: al primo avvio passano nel database (app/settings.py), poi vale quello
 RETENTION_DAYS = _int("RETENTION_DAYS", 90)
 CLIENT_CERT_DAYS = _int("CLIENT_CERT_DAYS", 365)
 

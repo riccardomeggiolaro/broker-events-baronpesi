@@ -199,7 +199,7 @@ def redirect(url: str) -> RedirectResponse:
 
 
 # ----------------------------------------------------------------------
-# Autenticazione (un solo amministratore, credenziali nel database: app/settings.py)
+# Autenticazione (un solo amministratore, credenziali da variabili d'ambiente)
 # ----------------------------------------------------------------------
 PUBLIC_PATHS = ("/login", "/static/", "/healthz")
 _failed: dict[str, list[float]] = {}
@@ -231,15 +231,9 @@ def _client_ip(request: Request) -> str:
     return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
 
 
-def _start_session(request: Request, username: str) -> None:
-    request.session.clear()
-    request.session["user"] = username
-    request.session["tag"] = settings.session_tag()
-
-
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
-    return render(request, "login.html", configured=settings.admin_configured())
+    return render(request, "login.html", configured=bool(config.ADMIN_PASSWORD))
 
 
 @app.post("/login")
@@ -258,7 +252,9 @@ def login(request: Request, username: str = Form(...), password: str = Form(...)
         flash(request, "Credenziali non valide.", "error")
         return redirect("/login")
     _failed.pop(ip, None)
-    _start_session(request, username)
+    request.session.clear()
+    request.session["user"] = username
+    request.session["tag"] = settings.session_tag()
     return redirect("/")
 
 
@@ -693,28 +689,4 @@ def save_data_settings(request: Request, retention: int = Form(...), cert_days: 
                                     f"certificati {old_cert} → {cert_days} giorni")
     ingest.purge_now.set()
     flash(request, "Impostazioni salvate.")
-    return redirect("/settings")
-
-
-@app.post("/settings/access")
-def save_access(request: Request, username: str = Form(...), current: str = Form(...),
-                password: str = Form(""), repeat: str = Form("")):
-    username = username.strip()
-    error = None
-    if not username or len(username) > 64:
-        error = "Utente non valido."
-    elif password != repeat:
-        error = "Le due nuove password non coincidono."
-    elif password and len(password) < settings.PASSWORD_MIN:
-        error = f"La nuova password deve avere almeno {settings.PASSWORD_MIN} caratteri."
-    elif not settings.check_login(settings.admin_username(), current):
-        time.sleep(1)
-        error = "La password attuale non è corretta."
-    if error:
-        flash(request, error + " Non è cambiato nulla.", "error")
-        return redirect("/settings")
-    settings.set_admin(username, password or None)
-    db.add_event("admin", None, f"cambiate le credenziali del pannello (utente {username})")
-    _start_session(request, username)
-    flash(request, "Accesso al pannello aggiornato.")
     return redirect("/settings")
