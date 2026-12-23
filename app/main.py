@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import broker, ca_admin, config, db, ingest, local, pki, settings, ssh, ssh_sessions, store
+from . import broker, ca_admin, config, db, ingest, local, pki, recovery, settings, ssh, ssh_sessions, store
 
 BASE = Path(__file__).parent
 DEVICE_ID_RE = config.DEVICE_ID_RE
@@ -647,7 +647,8 @@ def broker_page(request: Request):
         ca=pki.cert_info(pki.CA_CRT), server=pki.cert_info(pki.SERVER_CRT), server_names=pki.server_names(),
         status=_status(), log=broker.tail_log(300), revoked=revoked,
         backup=ca_admin.backup_status(), min_password=ca_admin.MIN_PASSWORD, confirm_word=CONFIRM_WORD,
-        host_is_ip=_is_ip(config.BROKER_HOST),
+        host_is_ip=_is_ip(config.BROKER_HOST), recovery_enabled=recovery.enabled(),
+        recovery_key_min=config.RECOVERY_KEY_MIN,
         ssh_enabled=config.SSH_ENABLED,
         ssh_fingerprint=ssh.fingerprint() if config.SSH_ENABLED else None,
         ssh_key_created=ssh.key_created_at() if config.SSH_ENABLED else None,

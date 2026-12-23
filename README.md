@@ -160,7 +160,19 @@ Se la CA va persa (volume `/data` perso senza backup) il broker ne crea una nuov
    pubblico del dominio (Let's Encrypt) è valido;
 3. si registra di nuovo e invia le pesate rimaste in coda.
 
-Serve quindi `docker-compose.yml` con Caddy e un **nome di dominio** come `BROKER_HOST`. Con un indirizzo IP o in rete
+Questo vale con un dominio. **Con un indirizzo IP** serve `RECOVERY_KEY` nel `.env` (almeno 32 caratteri casuali, per esempio da
+`openssl rand -hex 32`):
+
+1. mentre è collegato, ogni in-out riceve un suo segreto derivato da quella chiave (richiesta firmata con la sua chiave privata);
+2. se trova una CA che non conosce, manda al broker un numero casuale;
+3. solo un broker con la stessa `RECOVERY_KEY` può rispondere con una prova valida per la nuova CA. L'in-out la controlla, accetta
+   la CA, si registra di nuovo e invia le pesate in coda. Senza prova valida non si fida.
+
+`RECOVERY_KEY` va impostata **prima** che la CA cambi, deve restare la stessa e non sta in `/data` né nel database: tienine una copia
+fuori dal server. Chi la ruba può fingersi il broker. Se la cambi mentre gli in-out sono collegati, ricevono il segreto nuovo entro
+un'ora. La pagina *Broker* mostra se il recupero è attivo.
+
+Senza `RECOVERY_KEY` serve `docker-compose.yml` con Caddy e un **nome di dominio** come `BROKER_HOST`. Con un indirizzo IP o in rete
 locale senza HTTPS sulla 443 il recupero non è possibile: su ogni in-out va eliminata e reimpostata la configurazione del
 broker. Lo stesso vale per gli in-out con una versione precedente. Chi controlla il DNS del dominio controlla anche la
 fiducia degli in-out: proteggi quell'accesso.
@@ -267,6 +279,7 @@ Il pannello si iscrive a `#` con sessione persistente e QoS 1: se il pannello è
 | `DB_SSL` | `auto` | TLS verso il database: `auto` (se il server lo offre), `required`, `verify` (controlla il certificato), `off` |
 | `DB_SSL_CA` | — | Con `verify`: file PEM della CA del database, se non è pubblica |
 | `DB_POOL_SIZE` | `10` | Connessioni massime al database per processo (pannello e registrazione) |
+| `RECOVERY_KEY` | — | Recupero automatico degli in-out se cambia la CA, anche con un indirizzo IP (vedi [Se cambia la CA](#se-cambia-la-ca-del-broker)) |
 | `SECRET_KEY` | — | Firma dei cookie di sessione; vuota = generata e salvata in `/data/pki` |
 | `MUX_PUBLIC_PORT` | `443` | Porta unica pubblicata (in-out e pannello, smistati per ALPN) |
 | `MUX_ENABLED` | `0` (`1` in `docker-compose.yml`) | Porta unica attiva |
@@ -353,6 +366,7 @@ app/
   static/xterm/  xterm.js 5.5.0 e addon-fit 0.10.0 (licenza MIT) per la pagina del terminale
   db.py        database esterno MySQL/MariaDB: schema e connessioni
   ca_admin.py  backup, ripristino e sostituzione di emergenza della CA
+  recovery.py  prova con RECOVERY_KEY per gli in-out che non riconoscono la CA
   store.py     chiavi, certificati rilasciati e revoche in file (/data/pki)
   settings.py  impostazioni modificabili dal pannello
   local.py     stato temporaneo del container (SQLite)

@@ -25,6 +25,8 @@ Regole:
   valido                                              -> rifiutato (already_enrolled): per sostituirlo
                                                          revoca il certificato dal pannello
 """
+import base64
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -38,7 +40,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from . import broker, config, db, local, pki, settings, store
+from . import broker, config, db, local, pki, recovery, settings, store
 
 MAX_CSR_BYTES = 8 * 1024
 RATE_WINDOW = 60
@@ -66,6 +68,16 @@ class EnrollRequest(BaseModel):
     client_id: str
     csr: str
     hostname: str = ""
+
+
+class SecretRequest(BaseModel):
+    client_id: str
+    signature: str
+
+
+class RecoverRequest(BaseModel):
+    client_id: str
+    nonce: str
 
 
 def _error(status: int, code: str, detail: str) -> JSONResponse:
@@ -117,6 +129,34 @@ def crl_pem():
     """CRL firmata dalla CA: l'in-out la usa per capire se il suo certificato è stato
     revocato (deve registrarsi di nuovo) o sospeso (canale chiuso: deve aspettare)."""
     return Response(pki.CRL.read_bytes(), media_type="application/x-pem-file")
+
+
+@app.post("/recovery/secret")
+def recovery_secret(body: SecretRequest, request: Request):
+    """Segreto con cui l'in-out riconoscerà questo broker se un giorno cambia la CA."""
+    if not recovery.enabled():
+        return _error(404, "disabled", "RECOVERY_KEY non impostata sul broker")
+    if _rate_limited(_client_ip(request)):
+        return _error(429, "rate_limited", "Troppe richieste, riprova tra un minuto")
+    try:
+        signature = base64.b64decode(body.signature, validate=True)
+    except ValueError:
+        signature = b""
+    if not recovery.request_is_valid(body.client_id, signature):
+        return _error(403, "denied", "Richiesta non firmata con la chiave del dispositivo")
+    return {"secret": recovery.device_secret(body.client_id)}
+
+
+@app.post("/recovery/ca")
+def recovery_ca(body: RecoverRequest, request: Request):
+    """CA attuale con la prova che è di questo broker: l'in-out la chiede quando non riconosce la CA."""
+    if not recovery.enabled():
+        return _error(404, "disabled", "RECOVERY_KEY non impostata sul broker")
+    if _rate_limited(_client_ip(request)):
+        return _error(429, "rate_limited", "Troppe richieste, riprova tra un minuto")
+    if not config.DEVICE_ID_RE.match(body.client_id) or not re.fullmatch(r"[0-9a-f]{64}", body.nonce):
+        return _error(400, "invalid", "Richiesta non valida")
+    return recovery.ca_proof(body.client_id, body.nonce)
 
 
 @app.post("/enroll")
