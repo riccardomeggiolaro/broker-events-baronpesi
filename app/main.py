@@ -201,7 +201,8 @@ def redirect(url: str) -> RedirectResponse:
 # ----------------------------------------------------------------------
 # Autenticazione (un solo amministratore, credenziali da variabili d'ambiente)
 # ----------------------------------------------------------------------
-PUBLIC_PATHS = ("/login", "/static/", "/healthz")
+# /ca.crt è pubblica: gli in-out la verificano tramite il certificato HTTPS del dominio
+PUBLIC_PATHS = ("/login", "/static/", "/healthz", "/ca.crt")
 _failed: dict[str, list[float]] = {}
 
 
