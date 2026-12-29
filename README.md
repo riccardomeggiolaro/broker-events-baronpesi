@@ -8,6 +8,7 @@ Broker MQTT (Mosquitto) per ricevere le pesate dagli **in-out**, con un pannello
 - **monitor live**: messaggi e connessioni in tempo reale; tutte le pagine del pannello si aggiornano da sole (nuovi dispositivi, stato online, certificati, eventi, messaggi) senza ricaricare;
 - **storico**: ogni pesata viene archiviata con foto, PDF e CSV, consultabile e filtrabile; pulizia automatica dopo i giorni scelti nelle [Impostazioni](#impostazioni-dal-pannello);
 - **stato**: dispositivi online/offline, eventi di connessione, tentativi rifiutati, log di Mosquitto;
+- **traffico**: per ogni in-out, KB/s inviati e ricevuti [in tempo reale](#traffico-in-tempo-reale), websocket compresi;
 - **accesso remoto**: dal pannello si apre l'interfaccia dell'in-out (pagine, API REST e websocket) attraverso la connessione MQTT, senza aprire porte verso l'impianto;
 - **terminale SSH**: per ogni in-out un terminale nel browser, sempre attraverso la connessione MQTT, con accesso a chiave senza password.
 
@@ -261,6 +262,19 @@ browser ──wss://BROKER_HOST/__remote/ssh/<ID>──▶ proxy remoto (client 
 - **Stato della macchina**: nella pagina del dispositivo il riquadro *Macchina* mostra versione dell'in-out, sistema, uptime, CPU, memoria, disco e se il server SSH è pronto, letti dall'in-out attraverso il tunnel.
 - Si disattiva sul broker con `SSH_ENABLED=0`. Se la chiave manca il broker ne crea una nuova e gli in-out la installano alla prossima apertura, sostituendo la vecchia.
 
+## Traffico in tempo reale
+
+Nella pagina del dispositivo, il riquadro **Traffico in tempo reale** mostra ogni secondo quanto l'in-out invia e riceve attraverso
+il broker: grafico degli ultimi 2 minuti, velocità attuale e totali dell'ultima ora, divisi tra pesate, pagine e API,
+websocket, SSH e file.
+
+- **Non carica la rete dell'in-out**: i byte si contano sul broker mentre passano, senza chiedere nulla all'in-out. Gli in-out non vanno aggiornati.
+- **Cosa conta**: i pacchetti MQTT di pesate e accesso remoto. Restano fuori TLS, TCP/IP, keepalive, conferme, comandi e registrazione:
+  sulla linea passa qualcosa in più, soprattutto con tanti messaggi piccoli.
+- **Cosa non dice**: se la linea è satura. Dipende dalla sua velocità e dall'altro traffico dell'impianto, che il broker non vede.
+- Un messaggio si conta quando è arrivato per intero: una pesata con foto compare come un picco di un secondo anche se la linea ha impiegato di più.
+- I contatori stanno in memoria e ripartono da zero al riavvio del pannello.
+
 ## Canali, revoca e pesate in coda
 
 Con MQTT 3.1.1 Mosquitto conferma (PUBACK) anche i messaggi negati dall'ACL: bloccare un dispositivo solo con l'ACL farebbe perdere le pesate. Per questo:
@@ -358,6 +372,7 @@ app/
   broker.py    mosquitto.conf, ACL, ricarica, scollegamento, lettura del log (stato online)
   ingest.py    subscriber MQTT interno che archivia i messaggi, pulizia dello storico
   enroll.py    servizio HTTPS di registrazione automatica degli in-out (porta 8884)
+  traffic.py   traffico in tempo reale di ogni in-out, contato sul broker
   mux.py       porta unica 443: smista per ALPN tra Mosquitto, registrazione e Caddy
   gateway.py   porta unica 8080: smista tra pannello e accesso remoto
   remote.py    accesso remoto agli in-out su /<ID>/: proxy HTTP/websocket attraverso MQTT

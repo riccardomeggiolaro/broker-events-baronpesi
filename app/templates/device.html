@@ -48,6 +48,24 @@
   </section>
 </div>
 
+<section class="card" id="traffic" data-url="/api/devices/{{ device.id|urlencode }}/traffic">
+  <div class="card-head"><h2>Traffico in tempo reale</h2><span class="pill" id="traffic-state">lettura…</span></div>
+  <div class="traffic-now">
+    <div><div class="muted small"><span class="line-key up"></span>Inviati dall'in-out</div><div class="value" id="traffic-up">–</div><div class="muted small" id="traffic-up-bit"></div></div>
+    <div><div class="muted small"><span class="line-key down"></span>Ricevuti dall'in-out</div><div class="value" id="traffic-down">–</div><div class="muted small" id="traffic-down-bit"></div></div>
+  </div>
+  <div class="traffic-chart" id="traffic-chart"><svg role="img" aria-label="Traffico degli ultimi 2 minuti, inviati e ricevuti"></svg><div class="traffic-tip" hidden></div></div>
+  <div class="table-wrap">
+  <table class="table compact">
+    <thead><tr><th>Tipo</th><th class="num">Inviati ora</th><th class="num">Ricevuti ora</th><th class="num">Messaggi/s</th><th class="num">Inviati, ultima ora</th><th class="num">Ricevuti, ultima ora</th></tr></thead>
+    <tbody id="traffic-rows"></tbody>
+  </table>
+  </div>
+  <p class="muted small">Misurato sul broker, senza aggiungere traffico sulla rete dell'in-out. "Ora" è la media degli ultimi 5 secondi.
+    Sono i dati scambiati con il broker, non la velocità massima della linea: un messaggio grande compare quando è arrivato per intero.
+    <span id="traffic-since"></span></p>
+</section>
+
 {% if remote_url %}
 <section class="card" data-live="remote">
   <div class="card-head"><h2>Accesso remoto</h2></div>
@@ -163,4 +181,4 @@
   </form>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/device.js?v={{ static_v }}"></script>{% endblock %}
+{% block scripts %}<script src="/static/device.js?v={{ static_v }}"></script><script src="/static/traffic.js?v={{ static_v }}"></script>{% endblock %}

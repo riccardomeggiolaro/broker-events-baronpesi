@@ -20,7 +20,7 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 
-from . import config, db, pki, settings
+from . import config, db, pki, settings, traffic
 
 KIND_EXT = {"image": ".png", "pdf": ".pdf", "csv": ".csv"}
 SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -34,6 +34,11 @@ MAX_LOST_ATTEMPTS = 3
 def _safe_name(name: str, fallback: str) -> str:
     name = SAFE_RE.sub("_", (name or "").strip()).strip("._") or fallback
     return name[:120]
+
+
+def _is_service_topic(topic: str) -> bool:
+    """I comandi verso gli in-out (<id>/control) e il tunnel dell'accesso remoto non sono pesate."""
+    return topic.endswith("/" + config.CONTROL_SUFFIX) or config.is_tunnel_topic(topic)
 
 
 def message_dir(device_id: str, received_at: str, row_id: int) -> Path:
@@ -94,6 +99,9 @@ class Ingest:
             self.last_error = f"disconnesso: {reason_code}"
 
     def _on_message(self, client, userdata, msg: mqtt.MQTTMessage):
+        if not _is_service_topic(msg.topic):
+            size = traffic.packet_size(msg.topic, len(msg.payload), msg.qos)
+            traffic.meter.add(msg.topic.split("/")[0], "pesate", traffic.UP, size)
         try:
             summary = self._store_when_ready(msg.topic, msg.payload)
             self.received += 1
@@ -137,8 +145,7 @@ class Ingest:
 
     # ------------------------------------------------------------------
     def store(self, topic: str, payload: bytes) -> dict | None:
-        # I comandi verso gli in-out (<id>/control) e il tunnel dell'accesso remoto non sono pesate
-        if topic.endswith("/" + config.CONTROL_SUFFIX) or config.is_tunnel_topic(topic):
+        if _is_service_topic(topic):
             return None
         device_id = topic.split("/")[0]
         received_at = db.now()
