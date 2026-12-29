@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import state, event_badge, messages_table %}
+{% from "_macros.html" import state, event_badge, messages_table, traffic_table %}
 {% block title %}Panoramica{% endblock %}
 {% block content %}
 <div data-live="dashboard">
@@ -61,6 +61,12 @@
     </ul>
   </section>
 </div>
+
+<section class="card">
+  <h2>Traffico di tutti gli in-out</h2>
+  <p class="muted small">Dati scambiati con il broker. Il PDF confronta gli in-out, dal più carico; il dettaglio di ognuno è nella sua pagina.</p>
+  {{ traffic_table(traffic, '/broker/traffic.pdf') }}
+</section>
 
 <section class="card">
   <div class="card-head"><h2>Ultimi messaggi</h2><a class="btn small" href="/messages">Storico completo</a></div>

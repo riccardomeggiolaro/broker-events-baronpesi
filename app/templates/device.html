@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import state, event_badge, messages_table %}
+{% from "_macros.html" import state, event_badge, messages_table, traffic_table %}
 {% block title %}{{ device.name or device.id }}{% endblock %}
 {% block content %}
 <div class="page-head" data-live="head">
@@ -64,6 +64,12 @@
   <p class="muted small">Misurato sul broker, senza aggiungere traffico sulla rete dell'in-out. "Ora" è la media degli ultimi 5 secondi.
     Sono i dati scambiati con il broker, non la velocità massima della linea: un messaggio grande compare quando è arrivato per intero.
     <span id="traffic-since"></span></p>
+</section>
+
+<section class="card" data-live="traffic-report">
+  <h2>Report del traffico</h2>
+  <p class="muted small">Per capire se la linea è satura confronta il picco con la sua velocità (invio = upload). Il picco è il minuto più carico.</p>
+  {{ traffic_table(traffic, '/devices/' ~ device.id ~ '/traffic.pdf') }}
 </section>
 
 {% if remote_url %}

@@ -8,7 +8,7 @@ Broker MQTT (Mosquitto) per ricevere le pesate dagli **in-out**, con un pannello
 - **monitor live**: messaggi e connessioni in tempo reale; tutte le pagine del pannello si aggiornano da sole (nuovi dispositivi, stato online, certificati, eventi, messaggi) senza ricaricare;
 - **storico**: ogni pesata viene archiviata con foto, PDF e CSV, consultabile e filtrabile; pulizia automatica dopo i giorni scelti nelle [Impostazioni](#impostazioni-dal-pannello);
 - **stato**: dispositivi online/offline, eventi di connessione, tentativi rifiutati, log di Mosquitto;
-- **traffico**: per ogni in-out, KB/s inviati e ricevuti [in tempo reale](#traffico-in-tempo-reale), websocket compresi;
+- **traffico**: per ogni in-out, KB/s inviati e ricevuti [in tempo reale](#traffico-in-tempo-reale), websocket compresi, e [report PDF](#report-del-traffico) degli ultimi 15, 30 e 60 minuti, anche per tutti gli in-out insieme;
 - **accesso remoto**: dal pannello si apre l'interfaccia dell'in-out (pagine, API REST e websocket) attraverso la connessione MQTT, senza aprire porte verso l'impianto;
 - **terminale SSH**: per ogni in-out un terminale nel browser, sempre attraverso la connessione MQTT, con accesso a chiave senza password.
 
@@ -275,6 +275,19 @@ websocket, SSH e file.
 - Un messaggio si conta quando è arrivato per intero: una pesata con foto compare come un picco di un secondo anche se la linea ha impiegato di più.
 - I contatori stanno in memoria e ripartono da zero al riavvio del pannello.
 
+## Report del traffico
+
+Il riquadro **Report del traffico** nella pagina di ogni in-out mostra dati inviati e ricevuti, media e minuto più carico degli ultimi
+15, 30 e 60 minuti, con un report PDF per ogni periodo. In **Panoramica** c'è lo stesso riepilogo per tutti gli in-out:
+il suo PDF li confronta, dal più carico.
+
+- Si contano gli stessi pacchetti e gli stessi tipi del traffico in tempo reale. Il resto della rete dell'impianto (telecamere, PC) non si vede da qui.
+- Per capire se la linea è satura confronta media e picco con la sua velocità: gli inviati con l'upload, i ricevuti con il
+  download. Sono escluse le intestazioni TLS e TCP/IP: il traffico reale è un po' più alto.
+- Un messaggio grande è contato nel minuto in cui finisce di arrivare. I periodi terminano all'ultimo minuto concluso.
+- I conteggi partono dal primo avvio con questa versione, restano 24 ore in `/data/local.sqlite3` e sopravvivono ai riavvii;
+  i minuti in cui il pannello era fermo risultano "non misurati".
+
 ## Canali, revoca e pesate in coda
 
 Con MQTT 3.1.1 Mosquitto conferma (PUBACK) anche i messaggi negati dall'ACL: bloccare un dispositivo solo con l'ACL farebbe perdere le pesate. Per questo:
@@ -340,7 +353,7 @@ Nel volume `broker_data` (`/data` nel container):
 /data/attachments/    foto, PDF e CSV delle pesate
 /data/ssh-sessions/   registrazioni delle sessioni del terminale
 /data/mosquitto/      mosquitto.conf, acl, log (generati), messaggi in coda
-/data/local.sqlite3   stato temporaneo del container
+/data/local.sqlite3   stato temporaneo del container, traffico delle ultime 24 ore
 ```
 
 Servono **due backup**: il database (storico) e il volume (CA, chiavi e allegati). Se si perde `/data/pki` tutti gli in-out
@@ -371,6 +384,8 @@ app/
   pki.py       CA, certificati, CRL
   broker.py    mosquitto.conf, ACL, ricarica, scollegamento, lettura del log (stato online)
   ingest.py    subscriber MQTT interno che archivia i messaggi, pulizia dello storico
+  traffic_history.py  traffico minuto per minuto delle ultime 24 ore, per i report
+  traffic_pdf.py  report PDF del traffico
   enroll.py    servizio HTTPS di registrazione automatica degli in-out (porta 8884)
   traffic.py   traffico in tempo reale di ogni in-out, contato sul broker
   mux.py       porta unica 443: smista per ALPN tra Mosquitto, registrazione e Caddy

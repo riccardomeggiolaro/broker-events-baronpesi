@@ -8,3 +8,4 @@ cryptography==44.0.3
 tzdata==2025.2
 asyncssh==2.21.0
 PyMySQL==1.2.4
+reportlab==5.2.0
