@@ -1,13 +1,9 @@
-"""Misura del traffico di ogni in-out attraverso il broker, minuto per minuto.
+"""Storico del traffico di ogni in-out, minuto per minuto, per i report (15, 30 e 60 minuti).
 
-Un client MQTT dedicato vede tutti i messaggi e ne somma i byte per dispositivo, direzione
-e tipo. È separato dall'archivio (ingest.py), che si ferma ad aspettare quando il database non
-risponde: qui i conteggi restano nel minuto giusto e stanno in local.sqlite3, non nel database.
-
-Si contano i messaggi MQTT (contenuto, topic e intestazione). Restano fuori TLS, TCP/IP, la
-registrazione e gli invii interrotti a metà. Un messaggio è contato quando è arrivato per intero.
+Conta gli stessi pacchetti del traffico in tempo reale (traffic.py), ma con un client MQTT dedicato:
+non dipende dall'archivio (ingest.py), che si ferma quando il database non risponde e poi recupera la coda
+tutta insieme. I conteggi stanno in local.sqlite3 e sopravvivono ai riavvii del pannello.
 """
-import json
 import os
 import ssl
 import threading
@@ -17,35 +13,29 @@ from dataclasses import dataclass
 
 import paho.mqtt.client as mqtt
 
-from . import config, local, pki
+from . import broker, config, local, pki, traffic, tunnel
 
 PERIODS = (15, 30, 60)
-KINDS = {"messages": "Pesate e comandi", "remote": "Accesso remoto", "ssh": "Terminale SSH e file"}
+KINDS = {"pesate": "Pesate", "web": "Pagine, API e stato macchina", "ws": "Websocket", "ssh": "SSH e file"}
 FLUSH_SECONDS = 5
 KEEP_MINUTES = 24 * 60
-# Tipo fisso, lunghezza residua e lunghezza del topic nell'intestazione MQTT
-MQTT_HEADER = 5
-MAX_TUNNEL_HEADER = 256 * 1024
 
 
-def classify(topic: str, payload: bytes) -> tuple[str, str, str]:
-    """(dispositivo, tipo, direzione): "up" va dall'in-out al broker, "down" il contrario."""
+def classify(topic: str, payload: bytes) -> tuple[str, str, int] | None:
+    """(dispositivo, tipo, direzione), con gli stessi tipi di traffic.py. None per i comandi, che non si contano."""
     device_id, _, rest = topic.partition("/")
     if rest == config.CONTROL_SUFFIX:
-        return device_id, "messages", "down"
+        return None
     if rest not in (config.TUNNEL_REQ_SUFFIX, config.TUNNEL_RES_SUFFIX):
-        return device_id, "messages", "up"
-    kind = "remote"
+        return device_id, "pesate", traffic.UP
     try:
-        head = payload[:MAX_TUNNEL_HEADER].partition(b"\n")[0]
-        if str(json.loads(head).get("t", "")).startswith("ssh_"):
-            kind = "ssh"
-    except (ValueError, AttributeError):
-        pass
-    return device_id, kind, "down" if rest == config.TUNNEL_REQ_SUFFIX else "up"
+        header, _ = tunnel.decode(payload)
+    except ValueError:
+        return None
+    return device_id, traffic.tunnel_kind(header), traffic.DOWN if rest == config.TUNNEL_REQ_SUFFIX else traffic.UP
 
 
-class Meter:
+class History:
     def __init__(self):
         self.connected = False
         self.client: mqtt.Client | None = None
@@ -94,13 +84,20 @@ class Meter:
     def _on_message(self, client, userdata, msg: mqtt.MQTTMessage):
         if msg.retain:
             return  # copia conservata dal broker, inviata alla nostra iscrizione: non è traffico
-        device_id, kind, direction = classify(msg.topic, msg.payload)
-        self.add(device_id, kind, direction, len(msg.payload) + len(msg.topic.encode()) + MQTT_HEADER)
+        found = classify(msg.topic, msg.payload)
+        if found is None:
+            return
+        device_id, kind, direction = found
+        if direction == traffic.DOWN and broker.presence_ref and not broker.presence_ref.is_online(device_id):
+            return  # in-out scollegato: il broker non gli consegna nulla
+        # Le pesate arrivano dall'in-out con QoS 1 (qui la copia è a QoS 0)
+        self.add(device_id, kind, direction,
+                 traffic.packet_size(msg.topic, len(msg.payload), 1 if kind == "pesate" else 0))
 
-    def add(self, device_id: str, kind: str, direction: str, size: int) -> None:
+    def add(self, device_id: str, kind: str, direction: int, size: int) -> None:
         key = (int(time.time() // 60), device_id, kind)
         with self._lock:
-            self._counts.setdefault(key, [0, 0])[0 if direction == "up" else 1] += size
+            self._counts.setdefault(key, [0, 0])[direction] += size
 
     # ------------------------------------------------------------------
     def flush(self) -> None:
@@ -125,7 +122,7 @@ class Meter:
         try:
             self.flush()
         except Exception as e:
-            print(f"[traffic] {e}", flush=True)
+            print(f"[traffic-history] {e}", flush=True)
 
     def _run(self) -> None:
         while not self._stop.wait(FLUSH_SECONDS):

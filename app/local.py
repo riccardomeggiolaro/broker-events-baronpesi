@@ -4,7 +4,7 @@ Non sta nel database esterno perché non serve dopo uno spostamento e perché gl
 devono potersi collegare anche se il database è fermo:
 - connessioni inoltrate dalla porta unica (app/mux.py): porta locale -> IP reale del client
 - posizione di lettura nel log di Mosquitto
-- traffico degli in-out minuto per minuto, ultime 24 ore (app/traffic.py)
+- traffico degli in-out minuto per minuto, ultime 24 ore (app/traffic_history.py)
 """
 import sqlite3
 import threading

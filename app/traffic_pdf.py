@@ -1,4 +1,4 @@
-"""Report PDF del traffico (dati da traffic.py)."""
+"""Report PDF del traffico (dati da traffic_history.py)."""
 import io
 from datetime import datetime
 from pathlib import Path
@@ -11,7 +11,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import CondPageBreak, Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from . import traffic
+from . import traffic_history
 
 LOGO = Path(__file__).parent / "static" / "logo.png"
 INK, MUTED, GRID = colors.HexColor("#191919"), colors.HexColor("#666666"), colors.HexColor("#e2e6ec")
@@ -55,14 +55,14 @@ def _nice_max(v: float) -> float:
         step *= 10
 
 
-def _chart(rep: traffic.Report, index: int, color, top: float, hhmm) -> Drawing:
+def _chart(rep: traffic_history.Report, index: int, color, top: float, hhmm) -> Drawing:
     left, bottom, height = 58, 16, 84
     d = Drawing(WIDTH, bottom + height + 8)
     width = WIDTH - left
     for f in (0, 0.5, 1):
         y = bottom + height * f
         d.add(Line(left, y, WIDTH, y, strokeColor=GRID, strokeWidth=0.5))
-        label = "0" if not f else traffic.fmt_rate(top * f).replace(",00 ", " ").replace(",0 ", " ")
+        label = "0" if not f else traffic_history.fmt_rate(top * f).replace(",00 ", " ").replace(",0 ", " ")
         d.add(String(left - 6, y - 2.5, label, fontName="Helvetica", fontSize=7, fillColor=MUTED, textAnchor="end"))
     slot = width / rep.period
     for i, m in enumerate(rep.minutes):
@@ -81,10 +81,10 @@ def _chart(rep: traffic.Report, index: int, color, top: float, hhmm) -> Drawing:
     return d
 
 
-def build(rep: traffic.Report, title: str, subtitle: str, names: dict[str, str] | None, tz, size) -> bytes:
+def build(rep: traffic_history.Report, title: str, subtitle: str, names: dict[str, str] | None, tz, size) -> bytes:
     """`names`: nomi degli in-out per il report complessivo, None per quello di un solo in-out.
     `size`: formatta i byte come nel pannello."""
-    rate = traffic.fmt_rate
+    rate = traffic_history.fmt_rate
     nbytes = lambda n: size(n).replace(".", ",")
     at = lambda minute: datetime.fromtimestamp(minute * 60, tz)
     hhmm = lambda minute: at(minute).strftime("%H:%M")
@@ -126,7 +126,7 @@ def build(rep: traffic.Report, title: str, subtitle: str, names: dict[str, str] 
     total = split([("Totale", (rep.up, rep.down))])
     story.append(KeepTogether([
         Paragraph("Per tipo di traffico", H2),
-        _table([["Tipo", *header], *split((traffic.KINDS.get(k, k), v) for k, v in rep.kinds.items()), *total],
+        _table([["Tipo", *header], *split((traffic_history.KINDS.get(k, k), v) for k, v in rep.kinds.items()), *total],
                widths, total=True),
     ]))
     if names is not None:
