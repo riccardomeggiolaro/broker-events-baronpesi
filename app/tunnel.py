@@ -27,7 +27,7 @@ import uuid
 
 import paho.mqtt.client as mqtt
 
-from . import config, pki
+from . import broker, config, pki, traffic
 
 
 def encode(header: dict, body: bytes = b"") -> bytes:
@@ -102,6 +102,8 @@ class Tunnel:
             header, body = decode(msg.payload)
         except (ValueError, UnicodeDecodeError):
             return
+        traffic.meter.add(device_id, traffic.tunnel_kind(header), traffic.UP,
+                          traffic.packet_size(msg.topic, len(msg.payload)))
         if self.loop is not None:
             self.loop.call_soon_threadsafe(self._dispatch, device_id, header, body)
 
@@ -124,8 +126,15 @@ class Tunnel:
         client = self.client
         if client is None or not self.connected:
             return False
-        info = client.publish(config.tunnel_req_topic(device_id), encode(header, body), qos=0)
-        return info.rc == mqtt.MQTT_ERR_SUCCESS
+        topic, payload = config.tunnel_req_topic(device_id), encode(header, body)
+        info = client.publish(topic, payload, qos=0)
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            return False
+        # A un in-out scollegato il broker non consegna nulla: sulla sua rete non passa niente
+        if broker.presence_ref is not None and broker.presence_ref.is_online(device_id):
+            traffic.meter.add(device_id, traffic.tunnel_kind(header), traffic.DOWN,
+                              traffic.packet_size(topic, len(payload)))
+        return True
 
     async def request(self, device_id: str, header: dict, body: bytes = b"", timeout: float = 30) -> tuple[dict, bytes]:
         """Invia una richiesta e attende la risposta con lo stesso id. TimeoutError se non arriva."""

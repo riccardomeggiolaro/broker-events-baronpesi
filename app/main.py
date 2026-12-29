@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import broker, ca_admin, config, db, ingest, local, pki, recovery, settings, ssh, ssh_sessions, store
+from . import broker, ca_admin, config, db, ingest, local, pki, recovery, settings, ssh, ssh_sessions, store, traffic
 
 BASE = Path(__file__).parent
 DEVICE_ID_RE = config.DEVICE_ID_RE
@@ -398,6 +398,13 @@ def device_page(request: Request, device_id: str):
         info_url=_remote_url(request, device_id, "info"),
         ssh_sessions=ssh_sessions.list_sessions(device_id) if config.SSH_ENABLED else [],
     )
+
+
+@app.get("/api/devices/{device_id}/traffic")
+def device_traffic(device_id: str):
+    """Traffico in tempo reale, letto ogni secondo dalla pagina del dispositivo: solo memoria, niente database."""
+    data = {"online": presence.is_online(device_id), **traffic.meter.snapshot(device_id)}
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/devices/{device_id}/ssh-sessions/{name}")
