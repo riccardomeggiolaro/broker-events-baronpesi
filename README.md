@@ -273,6 +273,8 @@ browser ──▶ https://BROKER_HOST/<ID>/... ──▶ proxy remoto ──MQTT
 - Limiti: richieste e risposte fino a 32 MB (e comunque entro `MAX_MESSAGE_MB`), attesa massima `REMOTE_TIMEOUT` secondi. Le risposte in streaming (download progressivi, SSE) arrivano solo quando sono complete.
 - Serve l'in-out aggiornato alla versione con l'accesso remoto (modulo `remote_tunnel`). Sull'in-out si può disattivare con `app_api.message_broker.remote_access = false` in `config.json`.
 
+Il peso in tempo reale viaggia in forma breve (solo i valori, o «uguale a prima») e il pannello ricostruisce lo stesso JSON per il browser: a bilancia ferma ogni messaggio occupa circa 65 byte invece di 273. Serve un in-out aggiornato; con le versioni precedenti il formato resta quello completo.
+
 Il canale deve essere aperto: l'ACL permette all'in-out di leggere `<ID>/tunnel/req` e di rispondere su `<ID>/tunnel/res`; il pannello è l'unico che può scrivere sulle richieste. Questi messaggi non finiscono nello storico.
 
 ## Terminale SSH dell'in-out

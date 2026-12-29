@@ -25,6 +25,7 @@ HOUR_MINUTES = 60
 _TUNNEL_KINDS = {
     "http": "web", "info": "web",
     "ws_open": "ws", "ws_msg": "ws", "ws_close": "ws",
+    "w": "ws", "=": "ws", "w_again": "ws",   # peso in forma breve
     "ssh_open": "ssh", "ssh_data": "ssh", "ssh_close": "ssh",
 }
 

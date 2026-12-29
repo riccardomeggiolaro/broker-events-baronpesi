@@ -13,6 +13,15 @@ Ogni messaggio MQTT è: intestazione JSON su una riga, "\\n", corpo binario.
     {"t":"ws_msg","id","bin"} + dati           {"t":"ws_msg","id","bin"} + dati
     {"t":"ws_close","id","code"}               {"t":"ws_close","id","code"}
 
+Il peso in tempo reale viaggia in forma breve, per non consumare la linea dell'impianto: con
+`"compact":"<id breve>"` in ws_open il pannello dice di capirla. Un in-out non aggiornato ignora il
+campo e manda ws_msg. `n` numera i pesi: se ne manca uno non si ripete quello vecchio, si chiede
+l'invio per intero (vedi `WeightDecoder`).
+
+    {"t":"w_again","id"}                       {"t":"w","id":"<id breve>","n"} + valori di WEIGHT_FIELDS
+                                               {"t":"=","id":"<id breve>","n"}   peso n ancora uguale
+                                               {"t":"ws_msg","id","bin","n"} + peso con altri campi
+
 `{"t":"info","id"}` chiede all'in-out lo stato della macchina (versione, disco, memoria, SSH).
 Sullo stesso canale passa il terminale SSH (messaggi ssh_open/ssh_data/ssh_close, vedi `ssh.py`).
 
@@ -22,12 +31,21 @@ connessione cade, le richieste in corso falliscono comunque per timeout.
 import asyncio
 import json
 import os
+import secrets
 import ssl
 import uuid
 
 import paho.mqtt.client as mqtt
 
 from . import broker, config, pki, traffic
+
+
+# Ordine dei valori nel peso in forma breve: lo stesso di WEIGHT_FIELDS in remote_tunnel.py dell'in-out
+WEIGHT_FIELDS = (
+    "status", "type", "net_weight", "gross_weight", "tare", "unite_measure",
+    "potential_net_weight", "over_max_theshold", "photocells",
+)
+WEIGHT_FLAGS = ("over_max_theshold", "photocells")  # viaggiano come 0/1
 
 
 def encode(header: dict, body: bytes = b"") -> bytes:
@@ -42,6 +60,33 @@ def decode(payload: bytes) -> tuple[dict, bytes]:
     return header, body
 
 
+class WeightDecoder:
+    """Ricostruisce il JSON del peso dalla forma breve, identico a quello dell'in-out."""
+
+    def __init__(self):
+        self._last: bytes | None = None
+        self._n = None
+
+    def decode(self, header: dict, body: bytes) -> bytes | None:
+        """Testo da consegnare al browser; None se manca il peso a cui il messaggio si riferisce."""
+        kind = header.get("t")
+        if kind == "=":
+            return self._last if header.get("n") == self._n else None
+        if kind == "w":
+            try:
+                values = json.loads(body)
+            except ValueError:
+                values = None
+            if not isinstance(values, list) or len(values) != len(WEIGHT_FIELDS):
+                self._last = self._n = None
+                return None
+            data = {k: bool(v) if k in WEIGHT_FLAGS and v is not None else v for k, v in zip(WEIGHT_FIELDS, values)}
+            body = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if "n" in header:
+            self._last, self._n = body, header["n"]
+        return body
+
+
 class Tunnel:
     """Client MQTT del proxy remoto: invia le richieste e smista le risposte alle coroutine in attesa."""
 
@@ -54,6 +99,8 @@ class Tunnel:
         self._sockets: dict[str, asyncio.Queue] = {}
         # id della richiesta -> dispositivo: una risposta vale solo se arriva dal topic giusto
         self._owner: dict[str, str] = {}
+        # (dispositivo, id breve) -> id del websocket, per i pesi in forma breve
+        self._short: dict[tuple[str, str], str] = {}
 
     # ------------------------------------------------------------------
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -109,6 +156,8 @@ class Tunnel:
 
     def _dispatch(self, device_id: str, header: dict, body: bytes) -> None:
         sid = str(header.get("id") or "")
+        if header.get("t") in ("w", "="):
+            sid = self._short.get((device_id, sid), "")
         if not sid or self._owner.get(sid) != device_id:
             return
         kind = header.get("t")
@@ -116,7 +165,7 @@ class Tunnel:
             fut = self._waiters.pop(sid, None)
             if fut is not None and not fut.done():
                 fut.set_result((header, body))
-        elif kind in ("ws_msg", "ws_close", "ssh_data", "ssh_close"):
+        elif kind in ("ws_msg", "w", "=", "ws_close", "ssh_data", "ssh_close"):
             q = self._sockets.get(sid)
             if q is not None:
                 q.put_nowait((header, body))
@@ -158,7 +207,17 @@ class Tunnel:
         self._owner[sid] = device_id
         return sid, q
 
+    def short_id(self, sid: str) -> str:
+        """Id breve del websocket, unico tra quelli aperti verso lo stesso in-out."""
+        device_id = self._owner[sid]
+        while True:
+            short = secrets.token_hex(2)
+            if (device_id, short) not in self._short:
+                self._short[(device_id, short)] = sid
+                return short
+
     def close_session(self, sid: str) -> None:
+        self._short = {k: v for k, v in self._short.items() if v != sid}
         self._sockets.pop(sid, None)
         self._owner.pop(sid, None)
 

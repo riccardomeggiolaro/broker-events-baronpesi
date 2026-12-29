@@ -48,7 +48,7 @@ import asyncssh
 from . import config, db, settings, store
 from .ssh import SSHSessionError, TunnelSSH
 from .ssh_sessions import Recorder
-from .tunnel import Tunnel
+from .tunnel import Tunnel, WeightDecoder
 
 SESSION_COOKIE = "broker_session"
 SESSION_MAX_AGE = 12 * 3600
@@ -399,6 +399,7 @@ async def proxy_ws(ws: WebSocket):
         protocols = [p.strip() for p in ws.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
         header = {
             "t": "ws_open", "id": sid, "path": path, "subprotocols": protocols,
+            "compact": tunnel.short_id(sid),
             "headers": _request_headers(ws.headers.items(), WS_SKIP),
         }
         try:
@@ -425,6 +426,7 @@ async def proxy_ws(ws: WebSocket):
 
         async def device_to_browser():
             nonlocal closed_by_device
+            weights = WeightDecoder()
             while True:
                 head, data = await queue.get()
                 if head.get("t") == "ws_close":
@@ -434,6 +436,11 @@ async def proxy_ws(ws: WebSocket):
                     return
                 if head.get("bin"):
                     await ws.send_bytes(data)
+                    continue
+                data = weights.decode(head, data)
+                if data is None:
+                    # Un peso è andato perso: mai mostrare quello vecchio, l'in-out rimanda quello attuale
+                    tunnel.send(device_id, {"t": "w_again", "id": sid})
                 else:
                     await ws.send_text(data.decode("utf-8", errors="replace"))
 
