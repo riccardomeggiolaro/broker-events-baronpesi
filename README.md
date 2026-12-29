@@ -271,6 +271,7 @@ browser ──▶ https://BROKER_HOST/<ID>/... ──▶ proxy remoto ──MQTT
   - i redirect e i cookie dell'in-out ricevono il prefisso.
 - I cookie del pannello non vengono mai inoltrati all'in-out. Ogni apertura è registrata negli eventi del dispositivo.
 - Limiti: richieste e risposte fino a 32 MB (e comunque entro `MAX_MESSAGE_MB`), attesa massima `REMOTE_TIMEOUT` secondi. Le risposte in streaming (download progressivi, SSE) arrivano solo quando sono complete.
+- **Messaggi compatti**: nel tunnel le chiavi delle intestazioni e dei messaggi di peso sono accorciate, pagine e risposte delle API compresse (`app/tunnel_codec.py`, uguale a `modules/md_message_broker/tunnel_codec.py` dell'in-out). Browser e API vedono sempre i nomi completi. Broker e in-out vanno aggiornati insieme: con uno solo dei due aggiornato non funzionano accesso remoto, terminale SSH e stato della macchina (le pesate sì). Se aggiorni gli in-out dal terminale SSH del pannello, aggiorna **prima tutti gli in-out e per ultimo il broker**.
 - Serve l'in-out aggiornato alla versione con l'accesso remoto (modulo `remote_tunnel`). Sull'in-out si può disattivare con `app_api.message_broker.remote_access = false` in `config.json`.
 
 Il canale deve essere aperto: l'ACL permette all'in-out di leggere `<ID>/tunnel/req` e di rispondere su `<ID>/tunnel/res`; il pannello è l'unico che può scrivere sulle richieste. Questi messaggi non finiscono nello storico.
@@ -427,6 +428,7 @@ app/
   gateway.py   porta unica 8080: smista tra pannello e accesso remoto
   remote.py    accesso remoto agli in-out su /<ID>/: proxy HTTP/websocket attraverso MQTT
   tunnel.py    protocollo del tunnel su MQTT (<ID>/tunnel/req e <ID>/tunnel/res)
+  tunnel_codec.py  formato compatto dei messaggi del tunnel (chiavi corte e compressione)
   ssh.py       terminale SSH: chiave del broker e connessione SSH trasportata dal tunnel
   ssh_sessions.py  registrazioni delle sessioni del terminale
   static/xterm/  xterm.js 5.5.0 e addon-fit 0.10.0 (licenza MIT) per la pagina del terminale

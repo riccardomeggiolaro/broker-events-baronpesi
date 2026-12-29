@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import paho.mqtt.client as mqtt
 
-from . import broker, config, local, pki, traffic, tunnel
+from . import broker, config, local, pki, traffic, tunnel_codec
 
 PERIODS = (15, 30, 60)
 KINDS = {"pesate": "Pesate", "web": "Pagine, API e stato macchina", "ws": "Websocket", "ssh": "SSH e file"}
@@ -29,7 +29,7 @@ def classify(topic: str, payload: bytes) -> tuple[str, str, int] | None:
     if rest not in (config.TUNNEL_REQ_SUFFIX, config.TUNNEL_RES_SUFFIX):
         return device_id, "pesate", traffic.UP
     try:
-        header, _ = tunnel.decode(payload)
+        header = tunnel_codec.decode_header(payload)
     except ValueError:
         return None
     return device_id, traffic.tunnel_kind(header), traffic.DOWN if rest == config.TUNNEL_REQ_SUFFIX else traffic.UP
