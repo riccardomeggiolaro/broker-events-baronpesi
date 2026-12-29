@@ -128,6 +128,41 @@ docker compose -f docker-compose.lan.yml up -d --build
 
 Pannello e accesso remoto agli in-out: `http://192.168.1.50:8080`. Negli in-out: host `192.168.1.50` (porte `8883` e `8884`).
 
+## Immagine su Docker Hub
+
+L'immagine è `riccardomeggiolaro/broker-events-baronpesi`. Contiene solo il programma: `.env`, chiavi e certificati restano fuori.
+
+Dal PC con il codice, dopo `docker login -u riccardomeggiolaro`, si pubblicano una versione e `latest`:
+
+```bash
+IMAGE_TAG=2026.12.29 docker compose build
+```
+
+```bash
+IMAGE_TAG=2026.12.29 docker compose push broker
+```
+
+```bash
+docker compose build
+```
+
+```bash
+docker compose push broker
+```
+
+Sul server bastano il file compose, il `.env` e, con il dominio, il `Caddyfile`. Senza `--build` si usa l'immagine scaricata:
+
+```bash
+docker compose pull
+```
+
+```bash
+docker compose up -d
+```
+
+In rete locale aggiungi `-f docker-compose.lan.yml` dopo `docker compose`. Per tornare a una versione precedente imposta
+`IMAGE_TAG` nel `.env` e ripeti i due comandi. L'immagine vale per il tipo di processore del PC che la costruisce.
+
 ## Collegare un in-out (registrazione automatica)
 
 Sull'in-out, nella pagina **Broker MQTT**, imposta solo:
