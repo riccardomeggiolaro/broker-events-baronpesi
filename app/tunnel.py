@@ -16,30 +16,27 @@ Ogni messaggio MQTT è: intestazione JSON su una riga, "\\n", corpo binario.
 `{"t":"info","id"}` chiede all'in-out lo stato della macchina (versione, disco, memoria, SSH).
 Sullo stesso canale passa il terminale SSH (messaggi ssh_open/ssh_data/ssh_close, vedi `ssh.py`).
 
+Sulla linea i nomi sono accorciati e i messaggi grandi compressi (vedi `tunnel_codec.py`): qui e nel
+resto del codice si usano sempre quelli lunghi.
+
 Si usa QoS 0: sulla stessa connessione TCP i messaggi arrivano in ordine e, se la
 connessione cade, le richieste in corso falliscono comunque per timeout.
 """
 import asyncio
-import json
 import os
+import secrets
 import ssl
 import uuid
 
 import paho.mqtt.client as mqtt
 
 from . import broker, config, pki, traffic
+from .tunnel_codec import decode, encode
 
 
-def encode(header: dict, body: bytes = b"") -> bytes:
-    return json.dumps(header, separators=(",", ":"), ensure_ascii=True).encode() + b"\n" + body
-
-
-def decode(payload: bytes) -> tuple[dict, bytes]:
-    head, _, body = payload.partition(b"\n")
-    header = json.loads(head)
-    if not isinstance(header, dict):
-        raise ValueError("intestazione non valida")
-    return header, body
+def _new_id() -> str:
+    """Id di una richiesta o sessione: viaggia in ogni messaggio, quindi è corto (8 caratteri)."""
+    return secrets.token_urlsafe(6)
 
 
 class Tunnel:
@@ -138,7 +135,7 @@ class Tunnel:
 
     async def request(self, device_id: str, header: dict, body: bytes = b"", timeout: float = 30) -> tuple[dict, bytes]:
         """Invia una richiesta e attende la risposta con lo stesso id. TimeoutError se non arriva."""
-        sid = header.setdefault("id", uuid.uuid4().hex)
+        sid = header.setdefault("id", _new_id())
         fut = asyncio.get_running_loop().create_future()
         self._waiters[sid] = fut
         self._owner[sid] = device_id
@@ -152,7 +149,7 @@ class Tunnel:
                 self._owner.pop(sid, None)
 
     def open_session(self, device_id: str) -> tuple[str, asyncio.Queue]:
-        sid = uuid.uuid4().hex
+        sid = _new_id()
         q: asyncio.Queue = asyncio.Queue()
         self._sockets[sid] = q
         self._owner[sid] = device_id
