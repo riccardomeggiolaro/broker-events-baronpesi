@@ -6,7 +6,7 @@
 services:
   broker:
     build: .
-    image: broker-events-baronpesi:latest
+    image: riccardomeggiolaro/broker-events-baronpesi:${IMAGE_TAG:-latest}
     container_name: mqtt-broker
     restart: unless-stopped
     env_file: .env
