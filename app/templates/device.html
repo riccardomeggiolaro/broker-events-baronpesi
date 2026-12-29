@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import state, event_badge, messages_table %}
+{% from "_macros.html" import state, event_badge, messages_table, traffic_table %}
 {% block title %}{{ device.name or device.id }}{% endblock %}
 {% block content %}
 <div class="page-head" data-live="head">
@@ -47,6 +47,13 @@
     </form>
   </section>
 </div>
+
+<section class="card" data-live="traffic">
+  <h2>Traffico</h2>
+  <p class="muted small">Dati scambiati tra questo in-out e il broker: pesate, accesso remoto, terminale e file. Non comprende il resto
+    della rete dell'impianto. Per capire se la linea è satura confronta il picco con la sua velocità (invio = upload). Il picco è il minuto più carico.</p>
+  {{ traffic_table(traffic, '/devices/' ~ device.id ~ '/traffic.pdf') }}
+</section>
 
 {% if remote_url %}
 <section class="card" data-live="remote">

@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import broker, ca_admin, config, db, ingest, local, pki, recovery, settings, ssh, ssh_sessions, store
+from . import broker, ca_admin, config, db, ingest, local, pki, recovery, settings, ssh, ssh_sessions, store, traffic, traffic_pdf
 
 BASE = Path(__file__).parent
 DEVICE_ID_RE = config.DEVICE_ID_RE
@@ -83,6 +83,7 @@ def watch_changes(stop: threading.Event, interval: float = 1.0) -> None:
 presence = broker.Presence(on_event=hub.publish)
 broker.presence_ref = presence
 ingestor = ingest.Ingest(on_message=hub.publish)
+meter = traffic.Meter()
 stop_event = threading.Event()
 
 
@@ -94,11 +95,13 @@ async def lifespan(app: FastAPI):
     threading.Thread(target=ingest.purge_loop, args=(stop_event,), name="purge", daemon=True).start()
     threading.Thread(target=watch_changes, args=(stop_event,), name="watch", daemon=True).start()
     ingestor.start()
+    meter.start()
     yield
     stop_event.set()
     ingest.purge_now.set()
     presence.stop()
     ingestor.stop()
+    meter.stop()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -167,6 +170,7 @@ def fmt_size(n) -> str:
 templates.env.filters["dt"] = fmt_dt
 templates.env.filters["ago"] = fmt_ago
 templates.env.filters["size"] = fmt_size
+templates.env.filters["rate"] = traffic.fmt_rate
 templates.env.globals["broker_host"] = config.BROKER_HOST
 # Versione dei file statici negli URL (?v=...): dopo un aggiornamento il browser scarica
 # subito i file nuovi invece di continuare a usare la copia in cache.
@@ -335,7 +339,8 @@ def dashboard(request: Request):
         "SELECT e.*, d.name AS device_name FROM events e LEFT JOIN devices d ON d.id=e.device_id ORDER BY e.id DESC LIMIT 15"
     )
     return render(
-        request, "dashboard.html", status=_status(), devices=_devices_with_state(), recent=recent, events=events
+        request, "dashboard.html", status=_status(), devices=_devices_with_state(), recent=recent, events=events,
+        traffic=traffic.reports(),
     )
 
 
@@ -397,7 +402,36 @@ def device_page(request: Request, device_id: str):
         terminal_url=_terminal_url(request, device_id),
         info_url=_remote_url(request, device_id, "info"),
         ssh_sessions=ssh_sessions.list_sessions(device_id) if config.SSH_ENABLED else [],
+        traffic=traffic.reports(device_id),
     )
+
+
+def _traffic_pdf(minutes: int, device: dict | None) -> Response:
+    if minutes not in traffic.PERIODS:
+        raise HTTPException(400, "Periodo non valido: 15, 30 o 60 minuti")
+    meter.flush()
+    if device:
+        title = f"Traffico di {device['name'] or device['id']}"
+        subtitle, names = f"ID {device['id']} · broker {config.BROKER_HOST}", None
+    else:
+        title, subtitle = "Traffico di tutti gli in-out", f"Broker {config.BROKER_HOST}"
+        names = {d["id"]: d["name"] for d in db.q("SELECT id, name FROM devices")}
+    rep = traffic.report(minutes, device["id"] if device else None)
+    pdf = traffic_pdf.build(rep, title, subtitle, names, LOCAL_TZ, fmt_size)
+    stamp = datetime.fromtimestamp((rep.start + rep.period) * 60, LOCAL_TZ).strftime("%Y%m%d-%H%M")
+    filename = f"traffico-{device['id'] if device else 'tutti'}-{minutes}min-{stamp}.pdf"
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}", "Cache-Control": "no-store"})
+
+
+@app.get("/devices/{device_id}/traffic.pdf")
+def device_traffic_pdf(device_id: str, minutes: int = 60):
+    return _traffic_pdf(minutes, _get_device(device_id))
+
+
+@app.get("/broker/traffic.pdf")
+def all_traffic_pdf(minutes: int = 60):
+    return _traffic_pdf(minutes, None)
 
 
 @app.get("/devices/{device_id}/ssh-sessions/{name}")

@@ -31,3 +31,26 @@
 </table>
 </div>
 {% endmacro %}
+
+{% macro traffic_table(rows, url) %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr>
+    <th>Periodo</th><th class="num">Inviati</th><th class="num">Ricevuti</th><th class="num">Media invio</th><th class="num">Media ricezione</th><th class="num" title="Minuto più carico: invio / ricezione">Picco invio / ricezione</th><th></th>
+  </tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td class="nowrap">{{ 'Ultima ora' if r.period == 60 else 'Ultimi %d minuti'|format(r.period) }}{% if r.measured < r.period %}<div class="muted small">misurati {{ r.measured }} min su {{ r.period }}</div>{% endif %}</td>
+      <td class="num nowrap">{{ r.up|size }}</td>
+      <td class="num nowrap">{{ r.down|size }}</td>
+      <td class="num nowrap">{{ r.avg(r.up)|rate }}</td>
+      <td class="num nowrap">{{ r.avg(r.down)|rate }}</td>
+      <td class="num nowrap">{{ r.peak_up|rate }} / {{ r.peak_down|rate }}</td>
+      <td class="num"><a class="btn small" href="{{ url }}?minutes={{ r.period }}">Scarica PDF</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}
